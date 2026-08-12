@@ -1,0 +1,59 @@
+{
+  "app": {
+    "bundle_id": "com.northlight.qrscan",
+    "sku": "NL-QRSCAN-IOS-001",
+    "primary_category": "UTILITIES",
+    "version_string": "1.0.0",
+    "copyright": "2026 Northlight Software Ltd",
+    "primary_locale": "en-US",
+    "platform": "IOS"
+  },
+  "concept": {
+    "pitch": "An offline QR and barcode scanner that opens links, keeps scan history on the device, and never asks for an account.",
+    "features": [
+      "scans QR, EAN-13, UPC-A and Code 128",
+      "works with no network connection",
+      "scan history stored on device only",
+      "one tap to copy, share or open a link",
+      "no account, no sign-up, no ads"
+    ],
+    "audience": "people who want a fast scanner without ads or a sign-up wall",
+    "tone": "plain and reassuring"
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://northlight.software/qrscan",
+    "support_url": "https://northlight.software/qrscan/support"
+  },
+  "privacy": {
+    "collects_data": false,
+    "collected": []
+  },
+  "review": {
+    "contact_first_name": "Maya",
+    "contact_last_name": "Ellison",
+    "contact_email": "appreview@northlight.software",
+    "contact_phone": "+442079460231",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": true
+  }
+}

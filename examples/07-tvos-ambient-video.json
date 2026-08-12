@@ -1,0 +1,72 @@
+{
+  "app": {
+    "bundle_id": "com.stillwater.ambientscreens",
+    "sku": "SW-AMBIENT-TV-007",
+    "primary_category": "ENTERTAINMENT",
+    "version_string": "2.0.0",
+    "copyright": "2026 Stillwater Media Inc.",
+    "primary_locale": "en-US",
+    "platform": "TV_OS"
+  },
+  "concept": {
+    "pitch": "Ambient 4K scenes for the living room television, with matching recorded audio and no music, controlled entirely from the Siri Remote.",
+    "features": [
+      "sixty 4K HDR scenes shot on location",
+      "original field audio, no soundtrack",
+      "sleep timer and scheduled overnight playback",
+      "no advertising and no account",
+      "downloads a scene once and replays it offline"
+    ],
+    "audience": "households that leave the television on for atmosphere",
+    "tone": "quiet and unhurried"
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "USES_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://stillwater.media/ambientscreens",
+    "support_url": "https://stillwater.media/ambientscreens/support"
+  },
+  "privacy": {
+    "collects_data": true,
+    "collected": [
+      {
+        "data": "crash logs",
+        "purpose": "diagnosing and fixing crashes",
+        "linked_to_user": false,
+        "used_for_tracking": false
+      },
+      {
+        "data": "product interaction events",
+        "purpose": "analytics on which scenes are played",
+        "linked_to_user": false,
+        "used_for_tracking": false
+      }
+    ]
+  },
+  "review": {
+    "contact_first_name": "Daniel",
+    "contact_last_name": "Ortiz",
+    "contact_email": "review@stillwater.media",
+    "contact_phone": "+13235550188",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "9.99",
+    "currency": "USD"
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": true
+  }
+}

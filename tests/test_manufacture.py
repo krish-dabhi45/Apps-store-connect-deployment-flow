@@ -1,0 +1,213 @@
+"""Offline tests for the manufacture graph (3 guardrail agents) with fake JSON clients."""
+
+import asyncio
+import datetime as _dt
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from asc_pipeline.manufacture.graph import run_manufacture
+from asc_pipeline.validators.age_rating import default_age_rating
+
+CONCEPT = {
+    "bundle_id": "com.acme.photo", "sku": "ACME01", "versionString": "1.0.0",
+    "copyright": "2026 Acme Inc.", "primaryCategory": "PHOTO_AND_VIDEO", "locale": "en-US",
+    "pitch": "fast photo editor",
+}
+
+CONTENT = {
+    "name": "Acme Photo", "subtitle": "Fast edits", "description": "Edit photos fast.",
+    "keywords": "photo,editor,filter", "promotionalText": "New filters!", "whatsNew": "",
+    "reviewNotes": "No login required.", "ageRating": default_age_rating(),
+}
+def _agent(system_prompt):
+    if system_prompt.startswith("You generate App Store"):
+        return "content"
+    if system_prompt.startswith("You map an app's"):
+        return "privacy"
+    return "normalizer"
+
+
+class GoodClient:
+    async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
+        a = _agent(system_prompt)
+        if a == "content":
+            return json.dumps(CONTENT)
+        if a == "privacy":
+            return json.dumps({"dataTypes": []})
+        # The Field Normalizer is deterministic code — reaching the model here
+        # means it regressed back into being an agent.
+        raise AssertionError(f"unexpected LLM call for {a!r}")
+
+
+class OverLongNameClient(GoodClient):
+    """Content name too long on first attempt; fixed once feedback arrives."""
+
+    def __init__(self):
+        self.calls = 0
+
+    async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
+        if _agent(system_prompt) == "content":
+            self.calls += 1
+            if repair_feedback is None:
+                return json.dumps({**CONTENT, "name": "X" * 60})
+            return json.dumps(CONTENT)
+        return await super().generate(system_prompt, user_prompt, repair_feedback, temperature)
+
+
+class BadNameClient(GoodClient):
+    async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
+        if _agent(system_prompt) == "content":
+            return json.dumps({**CONTENT, "name": "X" * 60})  # never fixed
+        return await super().generate(system_prompt, user_prompt, repair_feedback, temperature)
+
+
+def test_happy_path_builds_submission():
+    out = asyncio.run(run_manufacture(GoodClient(), CONCEPT))
+    assert out["findings"] == []
+    s = out["submission"]
+    assert s["listings"][0]["name"] == "Acme Photo"
+    assert s["copyright"] == "(c) 2026 Acme Inc. All rights reserved."
+    assert s["releaseType"] == "MANUAL"
+    assert s["ageRating"]["violenceRealistic"] == "NONE"
+    assert s["ageRating"]["gambling"] is False
+    # No availability/price stated -> leave Apple's current setting alone.
+    assert s["territories"] is None and s["pricePoint"] is None
+
+
+def test_normalizer_never_calls_the_llm():
+    """The Field Normalizer is pure code; only Agent-1 and Agent-2 hit the model."""
+    seen = []
+
+    class Counting(GoodClient):
+        async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
+            seen.append(_agent(system_prompt))
+            return await super().generate(system_prompt, user_prompt, repair_feedback, temperature)
+
+    out = asyncio.run(run_manufacture(Counting(), CONCEPT))
+    assert out["submission"] is not None
+    assert "normalizer" not in seen, f"normalizer must not reach the LLM; saw {seen}"
+
+
+def test_release_availability_and_price_flow_from_input():
+    """Fields wired through input.json reach the Submission unchanged."""
+    concept = {**CONCEPT,
+               "release": {"release_type": "SCHEDULED", "scheduled_release_date": "2099-01-01"},
+               "availability": {"all_territories": False, "territories": ["USA", "GBR"]},
+               "price": {"base_territory": "USA", "amount": "4.99", "currency": "USD"}}
+    s = asyncio.run(run_manufacture(GoodClient(), concept))["submission"]
+    assert s["releaseType"] == "SCHEDULED"
+    assert s["scheduledReleaseDate"] == "2099-01-01"
+    assert s["territories"] == ["GBR", "USA"]          # sorted, alpha-3
+    assert s["pricePoint"] == {"baseTerritory": "USA", "amount": "4.99", "currency": "USD"}
+
+
+def test_all_territories_becomes_the_all_sentinel():
+    concept = {**CONCEPT, "availability": {"all_territories": True, "territories": []}}
+    s = asyncio.run(run_manufacture(GoodClient(), concept))["submission"]
+    assert s["territories"] == "ALL"
+
+
+def test_copyright_without_year_uses_current_year():
+    concept = {**CONCEPT, "copyright": "Acme Inc."}
+    s = asyncio.run(run_manufacture(GoodClient(), concept))["submission"]
+    assert s["copyright"] == f"(c) {_dt.date.today().year} Acme Inc. All rights reserved."
+
+
+def test_future_copyright_year_halts_rather_than_being_corrected():
+    """Apple rejects a future copyright year; the pipeline must report it, not fix it."""
+    concept = {**CONCEPT, "copyright": f"{_dt.date.today().year + 1} Acme Inc."}
+    out = asyncio.run(run_manufacture(GoodClient(), concept))
+    assert out["submission"] is None
+    assert any(f.code == "copyright_future" for f in out["findings"])
+
+
+def test_already_formatted_copyright_is_not_doubled():
+    concept = {**CONCEPT, "copyright": "(c) 2026 Acme Inc. All rights reserved."}
+    s = asyncio.run(run_manufacture(GoodClient(), concept))["submission"]
+    assert s["copyright"] == "(c) 2026 Acme Inc. All rights reserved."
+
+
+def test_repair_loop_recovers():
+    client = OverLongNameClient()
+    out = asyncio.run(run_manufacture(client, CONCEPT, max_attempts=3))
+    assert out["findings"] == []
+    assert out["submission"]["listings"][0]["name"] == "Acme Photo"
+    assert client.calls == 2
+
+
+def test_repair_exhaustion_halts():
+    out = asyncio.run(run_manufacture(BadNameClient(), CONCEPT, max_attempts=3))
+    assert out["submission"] is None
+    assert any(f.code == "repair_exhausted" for f in out["findings"])
+
+
+def test_overlong_keywords_are_trimmed_without_a_repair_attempt():
+    """LLMs count UTF-8 bytes unreliably, so a single overlong `keywords` value
+    must be fixed deterministically (dropping trailing terms) rather than
+    burning a repair-loop attempt — the model never even sees a rejection."""
+    long_keywords = ",".join(f"term{i}" for i in range(20))  # well over 100 bytes
+    assert len(long_keywords.encode("utf-8")) > 100
+
+    class LongKeywordsClient(GoodClient):
+        def __init__(self):
+            self.calls = 0
+
+        async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
+            if _agent(system_prompt) == "content":
+                self.calls += 1
+                assert repair_feedback is None, "must not need a repair round for this"
+                return json.dumps({**CONTENT, "keywords": long_keywords})
+            return await super().generate(system_prompt, user_prompt, repair_feedback, temperature)
+
+    client = LongKeywordsClient()
+    out = asyncio.run(run_manufacture(client, CONCEPT, max_attempts=3))
+    assert out["findings"] == []
+    assert client.calls == 1
+    kw = out["submission"]["listings"][0]["keywords"]
+    assert len(kw.encode("utf-8")) <= 100
+    # trimmed from the trailing end, never truncated mid-term
+    assert long_keywords.startswith(kw)
+    assert all(term in long_keywords.split(",") for term in kw.split(","))
+
+
+def test_agent1_bad_age_rating_enum_is_rejected():
+    class BadAge(GoodClient):
+        async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
+            if _agent(system_prompt) == "content":
+                bad = {**CONTENT, "ageRating": {**default_age_rating(), "gunsOrOtherWeapons": "MAYBE"}}
+                return json.dumps(bad)
+            return await super().generate(system_prompt, user_prompt, repair_feedback, temperature)
+
+    out = asyncio.run(run_manufacture(BadAge(), CONCEPT, max_attempts=1))
+    assert out["submission"] is None  # bad ageRating enum rejected, never shipped
+    assert any(f.field == "agent1_content" and f.code == "repair_exhausted" for f in out["findings"])
+
+
+def test_agent2_maps_privacy_names():
+    concept = {**CONCEPT, "privacy": {"collects_data": True, "collected": [
+        {"data": "email address", "purpose": "app functionality", "linked_to_user": True, "used_for_tracking": False},
+    ]}}
+
+    class PrivacyClient(GoodClient):
+        async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
+            if _agent(system_prompt) == "privacy":
+                assert temperature == 0.0
+                return json.dumps({"dataTypes": [
+                    {"dataType": "Email Address", "linkedToIdentity": True,
+                     "usedForTracking": False, "purposes": ["App Functionality"]}]})
+            return await super().generate(system_prompt, user_prompt, repair_feedback, temperature)
+
+    out = asyncio.run(run_manufacture(PrivacyClient(), concept))
+    assert out["findings"] == []
+    assert out["submission"]["privacyUsages"][0]["dataType"] == "Email Address"
+
+
+if __name__ == "__main__":
+    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for fn in fns:
+        fn()
+        print("PASS", fn.__name__)
+    print(f"\n{len(fns)} passed")

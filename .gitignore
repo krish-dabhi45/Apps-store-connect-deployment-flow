@@ -1,0 +1,19 @@
+# Secrets — never commit
+.env
+*.p8
+secrets/
+apple_storage_state.json
+
+# Durable state / artifacts
+*.db
+metadata.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.appstore/
+.claude/
+.ruff_cache/
+memory.txt

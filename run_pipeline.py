@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Run the entire App Store Connect pipeline in one command.
+
+    python run_pipeline.py --input input.json
+    python run_pipeline.py --input input.json --dry-run
+    python run_pipeline.py --input input.json --submit --wait
+    python run_pipeline.py --input input.json --submit --yes --wait
+
+Stages (all reuse the tested asc_pipeline stages — no logic is duplicated here):
+  1. load + validate input.json (hard-block on missing legal/DSA declarations)
+  2. manufacture: Agent-1 Content, Agent-2 Privacy, Agent-3 Normalizer (parallel)
+  3. shape into the three ASC resources
+  4. deploy: validate -> push-API (idempotent reconcile) -> push-session
+  5. STOP at the hard manual submit gate  (default)
+     --submit  also creates the review submission (interactive confirm unless --yes)
+     --wait    then polls appVersionState until READY_FOR_DISTRIBUTION
+
+Exit codes: 0 ok · 2 input blocked · 3 manufacture halt · 4 deploy not done · 5 error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import sys
+
+from asc_pipeline.auth.session import SessionAuth
+from asc_pipeline.config import load_config
+from asc_pipeline.deploy.handlers import build_handlers
+from asc_pipeline.deploy.jobs import JobStore
+from asc_pipeline.orchestrator import (
+    PipelineHalt,
+    build_asc_client,
+    build_llm_client,
+    deploy_stage,
+    job_succeeded,
+    manufacture_stage,
+    shape_stage,
+    submit_stage,
+)
+from asc_pipeline.validators.input_validator import InputBlocked, load_and_validate
+
+log = logging.getLogger("run_pipeline")
+
+EXIT_OK, EXIT_INPUT, EXIT_MANUFACTURE, EXIT_DEPLOY, EXIT_ERROR = 0, 2, 3, 4, 5
+
+
+async def run(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    logging.basicConfig(level=cfg.log_level, format="%(levelname)s %(name)s: %(message)s")
+
+    # 1. Input validation (before any network / LLM call, before a job exists).
+    try:
+        pi = load_and_validate(args.input)
+    except InputBlocked as e:
+        for f in e.findings:
+            log.error("INPUT BLOCKED %s: %s", f.field, f.message)
+        return EXIT_INPUT
+    log.info("input valid: %s v%s", pi.app.bundle_id, pi.app.version_string)
+
+    # 2. Manufacture (3 agents in parallel).
+    llm = build_llm_client(cfg)
+    try:
+        submission = await manufacture_stage(
+            llm, pi, cfg.llm_max_attempts, privacy_temperature=cfg.llm_temperature_privacy)
+    except PipelineHalt as e:
+        for r in e.reasons:
+            log.error("MANUFACTURE HALT: %s", r)
+        return EXIT_MANUFACTURE
+    finally:
+        await llm.aclose()
+    log.info("manufacture ok: %d listing(s), %d privacy usage(s)",
+             len(submission["listings"]), len(submission["privacyUsages"]))
+
+    # 3. Shape.
+    plan = shape_stage(submission, pi)
+    if args.dry_run:
+        print(json.dumps({"submission": submission, "plan": plan}, indent=2))
+        log.info("dry-run: manufacture + shape complete, no deploy")
+        return EXIT_OK
+
+    # 4. Deploy (durable, resumable). validate_runtime() checks the .p8 exists.
+    cfg.validate_runtime()
+    store = JobStore(cfg.job_db_path)
+    asc = build_asc_client(cfg)
+    session = SessionAuth(cfg.apple_id, cfg.apple_session_state_path)
+    try:
+        job = await deploy_stage(plan, pi.app.bundle_id, store,
+                                 build_handlers(asc, session), cfg.deploy_max_attempts_per_phase)
+        if not job_succeeded(job):
+            log.error("DEPLOY %s at phase %s: %s", job.status.value, job.phase.value, job.last_error)
+            log.error("fix the cause and re-run; it resumes at the failed phase (job %s)", job.id)
+            return EXIT_DEPLOY
+        log.info("deploy ok: job=%s version=%s", job.id, job.payload.get("version_id"))
+
+        # 5. Manual submit gate.
+        if not args.submit:
+            print(f"\nMetadata pushed and verified. MANUAL SUBMIT GATE.\n"
+                  f"Review in App Store Connect, then re-run to submit:\n"
+                  f"    python run_pipeline.py --input {args.input} --submit --wait\n")
+            return EXIT_OK
+        if not args.yes:
+            answer = input(
+                f"Submit {pi.app.bundle_id} v{pi.app.version_string} for App Review? type 'yes': "
+            ).strip().lower()
+            if answer != "yes":
+                log.info("submission cancelled by user")
+                return EXIT_OK
+
+        submission_id, state = await submit_stage(
+            asc, store.get(job.id), wait=args.wait,
+            interval=cfg.poll_interval_seconds, timeout=cfg.poll_timeout_seconds)
+        log.info("review submission created: %s", submission_id)
+        if state:
+            log.info("appVersionState: %s", state)
+        return EXIT_OK
+    finally:
+        await asc.aclose()
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="Run the entire ASC pipeline in one command.")
+    p.add_argument("--input", required=True, help="path to input.json")
+    p.add_argument("--dry-run", action="store_true", help="manufacture + shape only, no deploy")
+    p.add_argument("--submit", action="store_true", help="also create the review submission after deploy")
+    p.add_argument("--yes", action="store_true", help="skip the interactive submit confirmation")
+    p.add_argument("--wait", action="store_true", help="poll appVersionState until READY_FOR_DISTRIBUTION")
+    args = p.parse_args(argv)
+    try:
+        return asyncio.run(run(args))
+    except FileNotFoundError as e:
+        log.error("%s", e)
+        return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    sys.exit(main())

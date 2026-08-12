@@ -1,0 +1,19 @@
+{
+  "app": {
+    "bundle_id": "com.acme.photo",
+    "sku": "ACME-PHOTO-01",
+    "primary_category": "PHOTO_AND_VIDEO",
+    "version_string": "1.0.0",
+    "copyright": "2026 Acme Inc.",
+    "primary_locale": "en-US",
+    "platform": "IOS"
+  },
+  "concept": {
+    "pitch": "A fast, private photo editor with one-tap filters and batch export."
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  }
+}

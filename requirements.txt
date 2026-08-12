@@ -1,0 +1,7 @@
+pydantic==2.13.4
+httpx==0.28.1
+PyJWT==2.13.0
+cryptography==49.0.0   # required by PyJWT for ES256 (no direct import)
+langgraph==1.2.10      # manufacture agent graph (parallel fan-out + join)
+PyYAML==6.0.3          # agent YAML output -> dict
+python-dotenv==1.2.2

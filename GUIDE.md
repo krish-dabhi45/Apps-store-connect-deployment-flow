@@ -1,0 +1,278 @@
+# Running the Pipeline
+
+Every command here has been executed against this codebase. Anything not yet
+implemented is tagged **[PLANNED]** with the missing piece named — nothing in
+this guide is aspirational without that tag.
+
+Legend: **[NOW]** works today · **[MOCK]** works against an offline mock, live
+path untested · **[PLANNED]** not implemented.
+
+---
+
+## 0. One-time setup **[NOW]**
+
+```bash
+cd /home/beetonz/Research/Apps-store-deployement
+python3 -m venv .appstore
+source .appstore/bin/activate
+pip install -r requirements.txt
+```
+
+Then create the local secrets file and fill it (see [CONFIGURATION.md](CONFIGURATION.md)):
+
+```bash
+cp .env.example .env
+# edit .env: set ASC_ISSUER_ID and NVIDIA_API_KEYS (comma-separated, 2 keys).
+# ASC_KEY_ID (9S4458AWD8) and ASC_P8_PATH are pre-filled.
+```
+
+Sanity-check config without printing a secret:
+
+```bash
+python -c "from asc_pipeline.config import load_config; c=load_config(); c.validate_runtime(); print(c.redacted())"
+```
+
+This fails loudly if the `.p8` path is missing or wrong.
+
+---
+
+## 1. Run the offline suite **[NOW]**
+
+No network, no secrets. The fastest proof the core works.
+
+```bash
+python tests/run_all.py          # 8 files / 61 tests
+```
+
+Run one layer at a time:
+
+| Command | Covers | Tests |
+|---|---|---|
+| `python tests/test_foundation.py` | contracts, validators, JWT (ES256) | 5 |
+| `python tests/test_config.py` | env loading, secret redaction, bounds | 6 |
+| `python tests/test_pool.py` | NVIDIA key pool: 80 RPM ceiling, 429 reroute, breaker | 3 |
+| `python tests/test_manufacture.py` | agent graph: parallel fan-out, repair loop, aggregate | 11 |
+| `python tests/test_input_and_plan.py` | input hard-blocks + deploy-plan shaping | 15 |
+| `python tests/test_deploy.py` | job store + phase halt/resume | 5 |
+| `python tests/test_asc_client.py` | reconcile, retry/backoff, concurrency cap | 11 |
+| `python tests/test_pricing_availability.py` | price points, territory availability | 5 |
+
+---
+
+## 2. Run the manufacture graph **[NOW]**
+
+Three steps run concurrently: Agent-1 Content and Agent-2 Privacy call the model,
+the Field Normalizer does not. Each agent's system prompt fixes a **JSON** output
+shape, which is then parsed and validated against the exact expected shape
+(limits, enums). Supply your own client:
+
+```python
+import asyncio
+from asc_pipeline.manufacture.graph import run_manufacture
+
+concept = {
+    "bundle_id": "com.acme.photo", "sku": "ACME01", "versionString": "1.0.0",
+    "copyright": "2026 Acme Inc.", "primaryCategory": "PHOTO_AND_VIDEO", "locale": "en-US",
+    "pitch": "a fast photo editor",
+    # For Agent-2; set collects_data False if the app collects nothing:
+    "privacy": {"collects_data": False, "collected": []},
+}
+
+class MyClient:
+    # system_prompt is the agent's guardrail prompt (it identifies the agent and
+    # fixes the JSON output shape); return the model's JSON text. Agent-2 is
+    # called at temperature 0.0.
+    async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
+        ...
+
+out = asyncio.run(run_manufacture(MyClient(), concept, max_attempts=3, privacy_temperature=0.0))
+print(out["submission"])   # None if any step halted; findings explain why
+print(out["findings"])
+```
+
+Behaviour you can rely on: the three steps run **concurrently**; each validates
+its output against the exact expected shape (field limits, ageRating enums,
+privacy data-type/purpose names, release/territory/price formats); on a
+JSON-parse or validation failure the output is regenerated with the exact error
+fed back, up to `max_attempts`, then **halts to a human gate — never defaults**.
+
+> Two of the three steps call the model. Agent-2 skips it entirely when the input
+> declares no data collection, and the **Field Normalizer makes no network call at
+> all** — copyright, `releaseType`, territories and price are deterministic
+> transforms of `input.json`, validated by the same `normalize_rules` checks that
+> used to police the model's answer.
+
+---
+
+## 2b. Release, availability and price in `input.json` **[NOW]**
+
+These three blocks are optional. Omit `availability` or `price` and the pipeline
+leaves Apple's current setting untouched — it never invents a territory list or a
+price. See [examples/01-free-utility-ios.json](examples/01-free-utility-ios.json), or [examples/](examples/)
+for seven complete inputs covering every combination that changes behaviour.
+
+```jsonc
+"release": {
+  "release_type": "MANUAL",              // MANUAL | AFTER_APPROVAL | SCHEDULED
+  "scheduled_release_date": "2026-03-01" // required iff SCHEDULED, forbidden otherwise
+},
+"availability": {
+  "all_territories": true,               // every storefront + ones Apple adds later
+  "territories": []                      // or an explicit alpha-3 list; not both
+},
+"price": {
+  "base_territory": "USA",
+  "amount": "0.00",                      // exact price-tier amount; "0.00" is free
+  "currency": "USD"
+}
+```
+
+Rules enforced at input time (a violation blocks before any LLM call is paid for):
+
+| Rule | Why |
+|---|---|
+| `SCHEDULED` requires `scheduled_release_date`; any other type forbids it | a scheduled release with no date silently becomes manual |
+| `all_territories` and a non-empty `territories` list are mutually exclusive | the two express different intents; picking one for you would be a guess |
+| territories must be uppercase alpha-3 (`USA`, `GBR`, `IND`) | these are Apple's territory IDs, not ISO-2 country codes |
+| `amount` must match `^\d+\.\d{2}$` | it is compared to Apple's price-point `customerPrice` as a Decimal |
+
+`release_type` defaults to `MANUAL` — the only value that never publishes without
+a human acting.
+
+---
+
+## 3. Generate an ASC JWT **[NOW]** and reconcile a resource **[MOCK]**
+
+The reconcile logic runs today against a mock transport (`tests/test_asc_client.py`).
+The live path is the same code with a real base URL and credentials.
+
+```python
+from asc_pipeline.config import load_config
+from asc_pipeline.auth.jwt_token import JWTConfig, TokenProvider
+
+cfg = load_config(); cfg.validate_runtime()
+tp = TokenProvider(JWTConfig.from_p8_file(cfg.asc_key_id,
+                                          cfg.asc_issuer_id.get_secret_value(),
+                                          cfg.asc_p8_path,
+                                          duration=cfg.asc_token_duration))
+print(tp.token()[:24], "...")   # ES256 JWT for api.appstoreconnect.apple.com
+```
+
+The token is cached and refreshed proactively at `exp − 60s`, so an in-flight
+request never carries an expired token.
+
+### How the client paces itself against Apple
+
+`AscClient` handles Apple's transient failures in place rather than letting them
+reach the phase runner, where each one would burn an attempt and eventually mark
+the job `FAILED`:
+
+| Reply | Behaviour |
+|---|---|
+| `429` | Wait and retry. Honours `Retry-After`; otherwise backs off 1s → 2s → 4s, capped by `ASC_BACKOFF_CAP_SECONDS`. |
+| `500 / 502 / 503 / 504` | Wait `ASC_SERVER_ERROR_DELAY` (default 3s) and retry. |
+| other `4xx` | Raise immediately — a client-side bug, retrying cannot fix it. |
+| in-flight requests | Capped at `ASC_MAX_CONCURRENCY` (default 10). |
+
+Retries are bounded by `ASC_MAX_RETRIES` (default 5); after that the error
+propagates and the phase halts normally.
+
+---
+
+## 4. Drive the deploy state machine **[NOW]**
+
+Job store, halt/resume and skip-session work today with the real handlers in
+`deploy/handlers.py`, or with your own for testing:
+
+```python
+import asyncio
+from asc_pipeline.deploy.jobs import JobStore, Phase
+from asc_pipeline.deploy.state_machine import run
+
+store = JobStore("asc_jobs.db")     # sqlite; Postgres DSN in production
+store.create("job-1", {"bundle_id": "com.acme.photo"})
+
+async def validate(job): ...        # Phase 1: offline checks
+async def push_api(job): ...        # Phase 2: AscClient.reconcile per resource
+async def push_session(job): ...    # Phase 3: Iris privacy types
+
+handlers = {Phase.VALIDATE: validate, Phase.PUSH_API: push_api, Phase.PUSH_SESSION: push_session}
+job = asyncio.run(run("job-1", store, handlers, max_attempts_per_phase=3))
+print(job.status, job.phase, job.last_error)
+```
+
+A phase that raises halts and persists; re-running `run("job-1", ...)` resumes at
+the failed phase only. `HaltForHuman` (e.g. session expiry) does not count
+against the attempt cap.
+
+Handlers are idempotent by construction: each reads the live record, diffs, and
+writes only what differs — so a resume never double-applies.
+
+---
+
+## 5. Full end-to-end flow **[NOW]**
+
+**One command for the whole pipeline** — `run_pipeline.py` at the repo root:
+
+```bash
+python run_pipeline.py --input examples/01-free-utility-ios.json                    # validate + manufacture -> deploy, stop at submit gate
+python run_pipeline.py --input examples/01-free-utility-ios.json --dry-run          # manufacture only, no deploy
+python run_pipeline.py --input examples/01-free-utility-ios.json --submit --wait    # also submit (asks to confirm) + poll to READY
+python run_pipeline.py --input examples/01-free-utility-ios.json --submit --yes --wait   # non-interactive submit
+```
+
+The module CLI exposes three subcommands (`python -m asc_pipeline --help`):
+
+```bash
+python -m asc_pipeline validate-input --input examples/01-free-utility-ios.json   # check input.json, run nothing
+python -m asc_pipeline run --input examples/01-free-utility-ios.json              # validate -> manufacture -> deploy
+python -m asc_pipeline run --input examples/01-free-utility-ios.json --dry-run    # manufacture + shape only, prints the Submission
+python -m asc_pipeline submit --job <job-id> --wait                # create the review submission, poll to READY
+```
+
+`run` stops at the manual submit gate and prints the exact `submit` command with
+the job id filled in. There is no separate `manufacture`, `deploy` or `poll`
+subcommand — `run --dry-run` covers manufacture, and polling is `submit --wait`.
+
+Exit codes: `0` ok · `2` input blocked · `3` manufacture halt · `4` deploy
+halt/failure · `5` other error.
+
+What happens, in order:
+
+1. **Input Validator** — hard-blocks on missing legal / unconfirmed DSA declarations, before any LLM call costs money.
+2. **Manufacture** — two LLM agents plus the deterministic Field Normalizer, in parallel, each validated against its own schema and repaired on failure.
+3. **Deploy shaping** — splits fields across three ASC resources (AppInfoLocalization / AppStoreVersionLocalization / AppStoreVersion); `bundle_id` and SKU pass through untouched.
+4. **Deploy phases** — VALIDATE → PUSH-API (JWT, reconcile) → PUSH-SESSION (Iris), each durable and resumable.
+5. **Poll** `appVersionState` until `READY_FOR_DISTRIBUTION`.
+6. **Stop at the manual Submit gate** — `run` never auto-submits. It prints the `submit` command to run after you review in App Store Connect.
+
+Live prerequisites: an app already existing in ASC for the input's `bundle_id`, a
+filled `.env` (issuer id + NVIDIA keys), and — only if `deploy.skip_session` is
+false — an interactive Iris session. With `skip_session: true` (the default) the
+privacy phase is skipped and the flow completes to the manual gate.
+
+---
+
+## Known gaps
+
+| Gap | Effect | Where |
+|---|---|---|
+| Iris SRP-6a / 2FA login **[PLANNED]** | Phase 3 (App Privacy Data Types) can't run headless; skippable and off by default | [auth/session.py](asc_pipeline/auth/session.py) |
+| Multi-worker claim/lease **[PLANNED]** | Single worker only. Needs `SELECT … FOR UPDATE SKIP LOCKED` + `worker_id`/`locked_until` lease, plus a rate limiter shared across workers | [deploy/jobs.py](asc_pipeline/deploy/jobs.py) |
+| `_agent` does not catch `NvidiaError` | If one agent's LLM call fails at transport level, the other two agents' completed work is discarded | [manufacture/graph.py](asc_pipeline/manufacture/graph.py) |
+
+The idempotent reconcile keeps correctness safe under a single worker, but the
+claim/lease work must land before you run more than one.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `KeyError: 'ASC_ISSUER_ID'` on load | required var missing from `.env` | fill it; see [CONFIGURATION.md](CONFIGURATION.md) |
+| `FileNotFoundError` from `validate_runtime()` | `ASC_P8_PATH` wrong | point at the real `AuthKey_*.p8` |
+| `duration must be 1..1200` | `ASC_TOKEN_DURATION` over Apple's max | set ≤ 1200 |
+| JWT rejected by Apple (401) | wrong `ASC_ISSUER_ID`, or key revoked | re-check Issuer ID in ASC → Users and Access → Integrations |
+| `CircuitOpen` | every NVIDIA key rate-limited beyond the wait window | raise `NVIDIA_MAX_WAIT_SECONDS`, or add a key |
+| Deploy slow, many `429`s from Apple | fan-out too wide for your account | lower `ASC_MAX_CONCURRENCY` |
+| Job `FAILED` with an `AscApiError` `5xx` | Apple-side outage outlasted the retries | raise `ASC_MAX_RETRIES`, then resume — the job resumes at the failed phase |
+| `ReconcileError: read-back mismatch` | Apple silently coerced or rejected a value | inspect the reported `(desired, actual)` pair; set `verify=True` on the reconcile call to force a full re-read |

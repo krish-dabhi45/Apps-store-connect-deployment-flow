@@ -1,0 +1,66 @@
+"""Session auth for Apple's private Iris/Olympus API (phase 3).
+
+This module contains the ONE piece that is fully portable and verifiable offline
+— Apple's hashcash proof-of-work — plus the session scaffold. The full SRP-6a +
+PBKDF2 + interactive 2FA login cannot be exercised without a live Apple ID, so
+`SessionAuth.ensure_authenticated()` raises `SessionAuthUnavailable` unless a
+persisted Playwright storageState is supplied. The deploy runner turns that into
+a human halt; phase 3 is skippable when privacy data is unchanged.
+
+hashcash port (verified line-by-line against fastlane spaceship/hashcash.rb):
+  header = "1:{bits}:{YYYYMMDDhhmmss}:{challenge}::{counter}"
+  find the smallest counter making SHA1(header) start with `bits` zero bits.
+  Apple deviations from the Hashcash spec: no Rand nonce; counter is the decimal
+  string, not base-64.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from pathlib import Path
+
+
+class SessionAuthUnavailable(RuntimeError):
+    pass
+
+
+def make_hashcash(bits: int, challenge: str, *, now: float | None = None) -> str:
+    date = time.strftime("%Y%m%d%H%M%S", time.localtime(now))
+    counter = 0
+    while True:
+        header = f"1:{bits}:{date}:{challenge}::{counter}"
+        if _leading_zero_bits(hashlib.sha1(header.encode("utf-8")).digest()) >= bits:
+            return header
+        counter += 1
+
+
+def _leading_zero_bits(digest: bytes) -> int:
+    n = 0
+    for byte in digest:
+        if byte == 0:
+            n += 8
+            continue
+        for i in range(7, -1, -1):
+            if (byte >> i) & 1:
+                return n
+            n += 1
+        break
+    return n
+
+
+class SessionAuth:
+    def __init__(self, apple_id: str | None = None, storage_state_path: str | None = None):
+        self._apple_id = apple_id
+        self._storage_state_path = storage_state_path
+
+    def ensure_authenticated(self) -> str:
+        """Return the storageState path if a valid persisted session exists,
+        else raise — an interactive 2FA login is required and cannot run headless."""
+        p = self._storage_state_path
+        if not p or not Path(p).is_file():
+            raise SessionAuthUnavailable(
+                "Iris session requires an interactive Apple ID 2FA login. "
+                "Set APPLE_SESSION_STATE_PATH to a persisted Playwright storageState."
+            )
+        return p

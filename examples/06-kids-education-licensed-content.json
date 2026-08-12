@@ -1,0 +1,59 @@
+{
+  "app": {
+    "bundle_id": "com.brightbadger.wordgarden",
+    "sku": "BB-WORDGARDEN-IOS-006",
+    "primary_category": "EDUCATION",
+    "version_string": "4.0.0",
+    "copyright": "2026 Bright Badger Learning Ltd",
+    "primary_locale": "en-GB",
+    "platform": "IOS"
+  },
+  "concept": {
+    "pitch": "A phonics game for five to seven year olds that teaches letter sounds through illustrated word puzzles, with no ads, no links out and no data collection.",
+    "features": [
+      "forty illustrated phonics levels grouped by letter sound",
+      "narration recorded by a primary school teacher",
+      "no advertising and no external links",
+      "progress saved on the device only",
+      "parent gate before any settings screen"
+    ],
+    "audience": "parents and primary teachers of children aged five to seven",
+    "tone": "warm and simple"
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "USES_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://brightbadger.co.uk/wordgarden",
+    "support_url": "https://brightbadger.co.uk/wordgarden/help"
+  },
+  "privacy": {
+    "collects_data": false,
+    "collected": []
+  },
+  "review": {
+    "contact_first_name": "Sarah",
+    "contact_last_name": "Okonkwo",
+    "contact_email": "appreview@brightbadger.co.uk",
+    "contact_phone": "+441613570099",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "AFTER_APPROVAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "2.99",
+    "currency": "USD"
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": true
+  }
+}

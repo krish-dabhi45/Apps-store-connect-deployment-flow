@@ -1,0 +1,188 @@
+"""CLI entrypoint.
+
+    python -m asc_pipeline run    --input input.json [--dry-run]
+    python -m asc_pipeline submit --job <job-id> [--wait]
+    python -m asc_pipeline validate-input --input input.json
+
+`run` executes: input validation -> manufacture -> shape -> deploy phases, then
+STOPS at the hard manual submit gate (it does not auto-submit). `submit` creates
+the review submission for an already-deployed job and optionally polls
+appVersionState until READY_FOR_DISTRIBUTION.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import sys
+
+from .auth.session import SessionAuth
+from .config import Config, load_config
+from .deploy.handlers import build_handlers
+from .deploy.jobs import JobStore
+from .orchestrator import (
+    PipelineHalt,
+    build_asc_client,
+    build_llm_client,
+    deploy_stage,
+    job_succeeded,
+    manufacture_stage,
+    shape_stage,
+    submit_stage,
+)
+from .validators.input_validator import InputBlocked, load_and_validate
+
+log = logging.getLogger("asc_pipeline")
+
+EXIT_OK, EXIT_INPUT, EXIT_MANUFACTURE, EXIT_DEPLOY, EXIT_ERROR = 0, 2, 3, 4, 5
+
+
+async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
+    try:
+        pi = load_and_validate(input_path)
+    except InputBlocked as e:
+        for f in e.findings:
+            log.error("INPUT BLOCKED %s: %s", f.field, f.message)
+        return EXIT_INPUT
+
+    llm = build_llm_client(cfg)
+    try:
+        submission = await manufacture_stage(llm, pi, cfg.llm_max_attempts,
+                                             privacy_temperature=cfg.llm_temperature_privacy)
+    except PipelineHalt as e:
+        for r in e.reasons:
+            log.error("MANUFACTURE HALT: %s", r)
+        return EXIT_MANUFACTURE
+    finally:
+        await llm.aclose()
+
+    plan = shape_stage(submission, pi)
+    if dry_run:
+        print(json.dumps({"submission": submission, "plan": plan}, indent=2))
+        log.info("dry-run: manufacture + shape complete, no deploy")
+        return EXIT_OK
+
+    cfg.validate_runtime()
+    store = JobStore(cfg.job_db_path)
+    asc = build_asc_client(cfg)
+    session = SessionAuth(cfg.apple_id, cfg.apple_session_state_path)
+    try:
+        job = await deploy_stage(plan, pi.app.bundle_id, store,
+                                 build_handlers(asc, session), cfg.deploy_max_attempts_per_phase)
+    finally:
+        await asc.aclose()
+
+    if not job_succeeded(job):
+        log.error("DEPLOY %s at phase %s: %s", job.status, job.phase, job.last_error)
+        log.error("resume with the same command once the cause is fixed (job %s)", job.id)
+        return EXIT_DEPLOY
+
+    log.info("DEPLOY complete. job=%s version=%s", job.id, job.payload.get("version_id"))
+    if plan["manual_submit"]:
+        print(f"\nMetadata pushed and verified. MANUAL SUBMIT GATE.\n"
+              f"Review in App Store Connect, then run:\n"
+              f"    python -m asc_pipeline submit --job {job.id} --wait\n")
+    return EXIT_OK
+
+
+async def _submit(cfg: Config, job_id: str, wait: bool) -> int:
+    cfg.validate_runtime()
+    store = JobStore(cfg.job_db_path)
+    job = store.get(job_id)
+    if job is None:
+        log.error("no job %s", job_id)
+        return EXIT_ERROR
+    asc = build_asc_client(cfg)
+    try:
+        submission_id, state = await submit_stage(
+            asc, job, wait=wait,
+            interval=cfg.poll_interval_seconds, timeout=cfg.poll_timeout_seconds)
+    except PipelineHalt as e:
+        log.error("%s", e)
+        return EXIT_DEPLOY
+    finally:
+        await asc.aclose()
+    log.info("review submission created: %s", submission_id)
+    if state:
+        log.info("appVersionState: %s", state)
+    return EXIT_OK
+
+
+def _validate_input(input_path: str) -> int:
+    try:
+        pi = load_and_validate(input_path)
+    except InputBlocked as e:
+        for f in e.findings:
+            print(f"BLOCKED {f.field}: {f.message}")
+        return EXIT_INPUT
+    print(f"OK: input valid for {pi.app.bundle_id} v{pi.app.version_string} ({len(pi.concept.features)} features)")
+    return EXIT_OK
+
+
+def _import_console(input_path: str, out_path: str) -> int:
+    from .importer import ConsoleImportError, import_console_document
+    with open(input_path) as fh:
+        doc = json.load(fh)
+    try:
+        pi, report = import_console_document(doc)
+    except ConsoleImportError as e:
+        for p in e.problems:
+            print(f"BLOCKED {p}")
+        return EXIT_INPUT
+    except InputBlocked as e:
+        for f in e.findings:
+            print(f"BLOCKED {f.field}: {f.message}")
+        return EXIT_INPUT
+    with open(out_path, "w") as fh:
+        json.dump(pi.model_dump(), fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    for status in ("mapped", "defaulted", "ignored", "unsupported"):
+        rows = [c for c in report if c.status == status]
+        if rows:
+            print(f"\n{status.upper()} ({len(rows)})")
+            for c in rows:
+                print(f"  {c.section}.{c.field}: {c.detail}")
+    print(f"\nwrote {out_path} — verify with: python -m asc_pipeline validate-input --input {out_path}")
+    return EXIT_OK
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="asc_pipeline")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_run = sub.add_parser("run", help="validate -> manufacture -> deploy (stops at manual submit gate)")
+    p_run.add_argument("--input", required=True)
+    p_run.add_argument("--dry-run", action="store_true", help="manufacture + shape only, no deploy")
+
+    p_sub = sub.add_parser("submit", help="create the review submission for a deployed job")
+    p_sub.add_argument("--job", required=True)
+    p_sub.add_argument("--wait", action="store_true", help="poll appVersionState until READY_FOR_DISTRIBUTION")
+
+    p_val = sub.add_parser("validate-input", help="check an input.json without running anything")
+    p_val.add_argument("--input", required=True)
+
+    p_imp = sub.add_parser("import-console",
+                           help="convert an ASC console-shaped document to pipeline input.json")
+    p_imp.add_argument("--input", required=True, help="console document (sections of field/value)")
+    p_imp.add_argument("--out", required=True, help="where to write the pipeline input.json")
+
+    args = parser.parse_args(argv)
+    cfg = load_config() if args.cmd in ("run", "submit") else None
+    logging.basicConfig(level=getattr(cfg, "log_level", "INFO") if cfg else "INFO",
+                        format="%(levelname)s %(name)s: %(message)s")
+
+    if args.cmd == "run":
+        return asyncio.run(_run(cfg, args.input, args.dry_run))
+    if args.cmd == "submit":
+        return asyncio.run(_submit(cfg, args.job, args.wait))
+    if args.cmd == "validate-input":
+        return _validate_input(args.input)
+    if args.cmd == "import-console":
+        return _import_console(args.input, args.out)
+    return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    sys.exit(main())

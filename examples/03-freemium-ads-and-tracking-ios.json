@@ -1,0 +1,98 @@
+{
+  "app": {
+    "bundle_id": "com.tinyhabit.streakly",
+    "sku": "TH-STREAKLY-IOS-003",
+    "primary_category": "PRODUCTIVITY",
+    "version_string": "3.4.1",
+    "copyright": "2026 Tiny Habit Labs Inc.",
+    "primary_locale": "en-US",
+    "platform": "IOS"
+  },
+  "concept": {
+    "pitch": "A habit tracker that turns daily routines into visible streaks, with reminders, weekly reviews and an optional account to sync across devices.",
+    "features": [
+      "unlimited habits with custom schedules",
+      "streak calendar and weekly review",
+      "reminders that adapt to the time you usually finish",
+      "optional account to sync across iPhone and iPad",
+      "widgets and Apple Watch complications"
+    ],
+    "audience": "people building daily routines who want progress they can see",
+    "tone": "encouraging but not preachy"
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://tinyhabit.app",
+    "support_url": "https://tinyhabit.app/support"
+  },
+  "privacy": {
+    "collects_data": true,
+    "collected": [
+      {
+        "data": "email address",
+        "purpose": "creating and signing in to the sync account",
+        "linked_to_user": true,
+        "used_for_tracking": false
+      },
+      {
+        "data": "user ID",
+        "purpose": "linking synced habits to the account",
+        "linked_to_user": true,
+        "used_for_tracking": false
+      },
+      {
+        "data": "device identifier",
+        "purpose": "measuring third-party ad campaigns; shared with the ad network",
+        "linked_to_user": false,
+        "used_for_tracking": true
+      },
+      {
+        "data": "advertising data",
+        "purpose": "third-party advertising; combined with data from other companies",
+        "linked_to_user": false,
+        "used_for_tracking": true
+      },
+      {
+        "data": "product interaction events",
+        "purpose": "analytics on which features are used",
+        "linked_to_user": false,
+        "used_for_tracking": false
+      },
+      {
+        "data": "crash logs",
+        "purpose": "diagnosing and fixing crashes",
+        "linked_to_user": false,
+        "used_for_tracking": false
+      }
+    ]
+  },
+  "review": {
+    "contact_first_name": "Priya",
+    "contact_last_name": "Raman",
+    "contact_email": "appstore@tinyhabit.app",
+    "contact_phone": "+14155550142",
+    "demo_account_required": true,
+    "demo_account_name": "review@tinyhabit.app",
+    "demo_account_password": "AppReview-2026-Streakly"
+  },
+  "release": {
+    "release_type": "AFTER_APPROVAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": true
+  }
+}

@@ -1,0 +1,83 @@
+{
+  "app": {
+    "bundle_id": "com.acmeapps.dailyplanner",
+    "sku": "ACME-DP-IOS-2026",
+    "primary_category": "PRODUCTIVITY",
+    "version_string": "3.2.0",
+    "copyright": "© 2026 Acme Apps Pvt. Ltd. All rights reserved.",
+    "primary_locale": "en-US",
+    "platform": "IOS"
+  },
+  "concept": {
+    "pitch": "DailyPlanner is a task and calendar app for iPhone and iPad.\n\nFEATURES\n- Calendar view: drag tasks onto time slots; scheduling conflicts are flagged automatically.\n- Daily Focus list: shows only today's tasks; reorder by drag, snooze with one tap.\n- Recurring routines: set once, regenerates daily, weekly, or monthly without re-entry.\n- Shared lists: up to 10 members per list, edits sync within seconds.\n- Offline mode: full read/write without a connection; syncs on reconnect.\n- Widgets: Home Screen and Lock Screen widgets show the next 3 tasks.\n\nPRICING\nFree: unlimited personal tasks, 1 shared list.\nDailyPlanner Premium ($4.99/month or $39.99/year): unlimited shared lists, custom recurring routines, calendar sync with Google Calendar and Outlook.\n\nRequires iOS 16 or later.",
+    "features": [],
+    "audience": "",
+    "tone": "clear, friendly"
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://acmeapps.com/dailyplanner",
+    "support_url": "https://acmeapps.com/dailyplanner/support",
+    "privacy_policy_url": "https://acmeapps.com/dailyplanner/privacy-policy",
+    "privacy_choices_url": "https://acmeapps.com/dailyplanner/privacy-choices"
+  },
+  "privacy": {
+    "collects_data": true,
+    "collected": [
+      {
+        "data": "Email Address",
+        "purpose": "App Functionality",
+        "linked_to_user": true,
+        "used_for_tracking": false
+      },
+      {
+        "data": "User ID",
+        "purpose": "App Functionality",
+        "linked_to_user": true,
+        "used_for_tracking": false
+      },
+      {
+        "data": "Product Interaction",
+        "purpose": "Analytics",
+        "linked_to_user": false,
+        "used_for_tracking": false
+      },
+      {
+        "data": "Crash Data",
+        "purpose": "App Functionality",
+        "linked_to_user": false,
+        "used_for_tracking": false
+      }
+    ]
+  },
+  "review": {
+    "contact_first_name": "Priya",
+    "contact_last_name": "Sharma",
+    "contact_email": "priya.sharma@acmeapps.com",
+    "contact_phone": "+91 98765 43210",
+    "demo_account_required": true,
+    "demo_account_name": "appreview_demo",
+    "demo_account_password": "R3v1ewDemo!2026"
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": true
+  },
+  "release": {
+    "release_type": "MANUAL",
+    "scheduled_release_date": null
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  }
+}
