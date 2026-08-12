@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from asc_pipeline.manufacture.graph import run_manufacture
+from asc_pipeline.generation.graph import run_manufacture
 from asc_pipeline.validators.age_rating import default_age_rating
 
 CONCEPT = {
@@ -171,6 +171,33 @@ def test_overlong_keywords_are_trimmed_without_a_repair_attempt():
     # trimmed from the trailing end, never truncated mid-term
     assert long_keywords.startswith(kw)
     assert all(term in long_keywords.split(",") for term in kw.split(","))
+
+
+def test_name_redundant_keyword_is_stripped_not_halted_at_deploy():
+    """Regression: Agent-1 produced name 'Offline QR Barcode Scanner' with a
+    keyword 'offline'. That word-level redundancy was only caught by the deploy
+    Output Validator (a human-halt), never by manufacture — so a 10-minute run
+    dead-ended at the pre-push gate. Manufacture must now drop the redundant
+    keyword deterministically so the submission is clean before deploy."""
+    name = "Offline QR Barcode Scanner"
+    keywords = "qrscanner,barcodescanner,offline,qrreader,scanhistory,noaccount,noads,privacy,fastscanner,qrcode"
+
+    class RedundantKeywordClient(GoodClient):
+        async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
+            if _agent(system_prompt) == "content":
+                assert repair_feedback is None, "must not burn a repair round for a mechanical fix"
+                return json.dumps({**CONTENT, "name": name, "keywords": keywords})
+            return await super().generate(system_prompt, user_prompt, repair_feedback, temperature)
+
+    out = asyncio.run(run_manufacture(RedundantKeywordClient(), CONCEPT, max_attempts=3))
+    assert out["findings"] == []
+    kw = out["submission"]["listings"][0]["keywords"].split(",")
+    assert "offline" not in kw                       # the name-redundant term is gone
+    assert "qrscanner" in kw and "qrcode" in kw      # non-redundant terms are untouched
+
+    # And the deploy-side Output Validator, the gate that used to halt, now passes.
+    from asc_pipeline.validators.semantic import check_keyword_name_redundancy
+    assert check_keyword_name_redundancy("k", name, out["submission"]["listings"][0]["keywords"]) == []
 
 
 def test_agent1_bad_age_rating_enum_is_rejected():

@@ -1,0 +1,46 @@
+"""Shared LLM+parse+validate+repair loop used by every generation agent.
+
+On a JSON-parse or validation failure the precise error is fed back and the
+agent regenerates (repair loop); after max_attempts it returns (None, feedback)
+so the caller can record a Finding instead of ever defaulting.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Callable, Protocol
+
+from ..validators import semantic
+from .yaml_io import YamlParseError, parse_json
+
+log = logging.getLogger(__name__)
+
+Findings = list[semantic.Finding]
+
+
+class LLMClient(Protocol):
+    async def generate(self, system_prompt: str, user_prompt: str,
+                       repair_feedback: str | None = None,
+                       temperature: float | None = None) -> str: ...
+
+
+async def run_agent(client: LLMClient, name: str, system: str, user: str, temperature: float | None,
+                    max_attempts: int, parse_validate: Callable[[object], tuple[object, Findings]]):
+    """Returns (value, None) on success or (None, feedback) after exhausting attempts."""
+    feedback: str | None = None
+    for attempt in range(1, max_attempts + 1):
+        log.info("%s repair-loop attempt %d/%d", name, attempt, max_attempts)
+        raw = await client.generate(system, user, feedback, temperature=temperature)
+        try:
+            data = parse_json(raw)
+        except YamlParseError as e:
+            feedback = f"output was not valid JSON: {e}. Return only the JSON object, no fences."
+            log.warning("%s attempt %d/%d: invalid JSON, will repair", name, attempt, max_attempts)
+            continue
+        value, findings = parse_validate(data)
+        if not findings:
+            log.info("%s attempt %d/%d: ok", name, attempt, max_attempts)
+            return value, None
+        feedback = "; ".join(f.message for f in findings)
+        log.warning("%s attempt %d/%d: validation failed: %s", name, attempt, max_attempts, feedback)
+    return None, feedback

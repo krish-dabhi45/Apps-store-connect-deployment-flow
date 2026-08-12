@@ -55,6 +55,15 @@ class Config(BaseModel):
     # thinking tokens before the answer, so a non-streamed completion can take
     # far longer than a normal instruct model. Raise this if you see ReadTimeout.
     llm_request_timeout: float = 180.0
+    # Cap on generated tokens per completion. None = provider default, which for
+    # a reasoning model's thinking budget can be large enough to blow past
+    # llm_request_timeout on nearly every call. Set once you know how many
+    # tokens your actual field JSON needs.
+    llm_max_tokens: int | None = None
+    # Backoff before retrying a transport error (ReadTimeout, ConnectError) —
+    # doubles each attempt, capped, so identical retries aren't fired back-to-back.
+    llm_retry_backoff_seconds: float = 2.0
+    llm_retry_backoff_cap_seconds: float = 30.0
 
     # --- Manufacture behavior (manufacture/graph.py) ---
     llm_max_attempts: int = 3              # per-field repair-loop cap before halt-to-human
@@ -149,6 +158,9 @@ def load_config(env_path: str | os.PathLike = ".env") -> Config:
         nvidia_max_wait_seconds=float(e.get("NVIDIA_MAX_WAIT_SECONDS", 120.0)),
         nvidia_breaker_threshold=int(e.get("NVIDIA_BREAKER_THRESHOLD", 5)),
         llm_request_timeout=float(e.get("LLM_REQUEST_TIMEOUT", 180.0)),
+        llm_max_tokens=int(e["LLM_MAX_TOKENS"]) if e.get("LLM_MAX_TOKENS") else None,
+        llm_retry_backoff_seconds=float(e.get("LLM_RETRY_BACKOFF_SECONDS", 2.0)),
+        llm_retry_backoff_cap_seconds=float(e.get("LLM_RETRY_BACKOFF_CAP_SECONDS", 30.0)),
         llm_max_attempts=int(e.get("LLM_MAX_ATTEMPTS", 3)),
         llm_temperature_content=float(e.get("LLM_TEMPERATURE_CONTENT", 0.7)),
         llm_temperature_privacy=float(e.get("LLM_TEMPERATURE_PRIVACY", 0.0)),

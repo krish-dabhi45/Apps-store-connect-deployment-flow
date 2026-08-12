@@ -6,8 +6,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from asc_pipeline.deploy.jobs import JobStore, Phase, Status
-from asc_pipeline.deploy.state_machine import HaltForHuman, RetriableError, run
+from asc_pipeline.execution.jobs import JobStore, Phase, Status
+from asc_pipeline.execution.phase_runner import run
+from asc_pipeline.halt import HaltForHuman, RetriableError
 
 
 def _handlers(record):

@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from asc_pipeline.llm.pool import CircuitOpen, KeyPool
+from asc_pipeline.generation.llm.pool import CircuitOpen, KeyPool
 
 
 class FakeClock:

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ..validators import limits
+from asc_pipeline.validators import limits
 
 
 class LocalizedListing(BaseModel):

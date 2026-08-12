@@ -6,10 +6,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from asc_pipeline.auth.session import SessionAuth, SessionAuthUnavailable, _leading_zero_bits, make_hashcash
-from asc_pipeline.deploy.plan import to_deploy_plan
-from asc_pipeline.deploy.poller import PollTimeout, poll_until_ready
-from asc_pipeline.validators.input_validator import InputBlocked, to_concept, validate_input
+from asc_pipeline.execution.auth.session import SessionAuth, SessionAuthUnavailable, _leading_zero_bits, make_hashcash
+from asc_pipeline.execution.plan import to_deploy_plan
+from asc_pipeline.execution.poller import PollTimeout, poll_until_ready
+from asc_pipeline.halt import InputBlocked
+from asc_pipeline.input_validator import to_concept, validate_input
 import hashlib
 
 VALID = {
@@ -34,7 +35,7 @@ def test_shipped_examples_all_validate_and_normalize():
     normalized block — otherwise the documented samples rot silently."""
     import json
 
-    from asc_pipeline.manufacture.normalizer import normalize_fields
+    from asc_pipeline.generation.field_normalizer import normalize_fields
     from asc_pipeline.validators import normalize_rules
 
     examples = sorted((Path(__file__).resolve().parents[1] / "examples").glob("*.json"))
@@ -52,7 +53,7 @@ def test_release_availability_price_reach_the_deploy_plan():
     pricing and availability branches in push_api_handler always returned early —
     that code was unreachable. This asserts the wiring end to end.
     """
-    from asc_pipeline.manufacture.normalizer import normalize_fields
+    from asc_pipeline.generation.field_normalizer import normalize_fields
 
     pi = validate_input({**VALID,
                          "release": {"release_type": "AFTER_APPROVAL"},

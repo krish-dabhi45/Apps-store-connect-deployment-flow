@@ -20,8 +20,8 @@ from decimal import Decimal, InvalidOperation
 
 import httpx
 
-from ..auth.jwt_token import TokenProvider
-from .state_machine import RetriableError
+from ..halt import RetriableError
+from .auth.jwt_token import TokenProvider
 
 PROD_BASE = "https://api.appstoreconnect.apple.com"
 

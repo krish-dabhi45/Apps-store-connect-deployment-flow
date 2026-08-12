@@ -10,26 +10,20 @@ from __future__ import annotations
 
 import uuid
 
-from .auth.jwt_token import JWTConfig, TokenProvider
 from .config import Config
-from .contracts.input import PipelineInput
-from .deploy.asc_client import AscClient
-from .deploy.jobs import Job, JobStore, Status
-from .deploy.plan import to_deploy_plan
-from .deploy.poller import poll_until_ready
-from .deploy.state_machine import Handler, Phase
-from .deploy.state_machine import run as run_phases
-from .llm.nvidia_client import NvidiaClient
-from .llm.pool import KeyPool
-from .manufacture.graph import LLMClient, run_manufacture
-from .validators.input_validator import to_concept
-
-
-class PipelineHalt(Exception):
-    def __init__(self, stage: str, reasons: list[str]):
-        self.stage = stage
-        self.reasons = reasons
-        super().__init__(f"halt at {stage}: " + "; ".join(reasons))
+from .execution.asc_client import AscClient
+from .execution.auth.jwt_token import JWTConfig, TokenProvider
+from .execution.jobs import Job, JobStore, Status
+from .execution.phase_runner import Handler, Phase
+from .execution.phase_runner import run as run_phases
+from .execution.plan import to_deploy_plan
+from .execution.poller import poll_until_ready
+from .generation.graph import LLMClient, run_manufacture
+from .generation.llm.nvidia_client import NvidiaClient
+from .generation.llm.pool import KeyPool
+from .halt import PipelineHalt
+from .input_validator import to_concept
+from .raw_input import PipelineInput
 
 
 def build_llm_client(cfg: Config) -> NvidiaClient:
@@ -40,7 +34,10 @@ def build_llm_client(cfg: Config) -> NvidiaClient:
     )
     return NvidiaClient(pool, cfg.nvidia_base_url, cfg.nvidia_model,
                         temperature=cfg.llm_temperature_content,
-                        request_timeout=cfg.llm_request_timeout)
+                        request_timeout=cfg.llm_request_timeout,
+                        max_tokens=cfg.llm_max_tokens,
+                        retry_backoff_seconds=cfg.llm_retry_backoff_seconds,
+                        retry_backoff_cap_seconds=cfg.llm_retry_backoff_cap_seconds)
 
 
 def build_asc_client(cfg: Config) -> AscClient:
@@ -56,7 +53,7 @@ def build_asc_client(cfg: Config) -> AscClient:
 
 async def manufacture_stage(client: LLMClient, pi: PipelineInput, max_attempts: int,
                             privacy_temperature: float = 0.0) -> dict:
-    # Copyright formatting lives in manufacture/normalizer.py, inside the graph —
+    # Copyright formatting lives in generation/field_normalizer.py, inside the graph —
     # doing it here as well meant the same field was built twice, two ways.
     concept = to_concept(pi)
     out = await run_manufacture(client, concept, max_attempts=max_attempts,

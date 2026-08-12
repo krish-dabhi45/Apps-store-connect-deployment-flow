@@ -7,8 +7,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import jwt
-from asc_pipeline.auth.jwt_token import JWTConfig, TokenProvider
-from asc_pipeline.contracts.submission import LocalizedListing, Submission
+from asc_pipeline.execution.auth.jwt_token import JWTConfig, TokenProvider
+from asc_pipeline.generation.submission import LocalizedListing, Submission
 from asc_pipeline.validators import semantic, spec
 
 THROWAWAY = str(

@@ -18,10 +18,12 @@ import json
 import logging
 import sys
 
-from .auth.session import SessionAuth
 from .config import Config, load_config
-from .deploy.handlers import build_handlers
-from .deploy.jobs import JobStore
+from .execution.auth.session import SessionAuth
+from .execution.handlers import build_handlers
+from .execution.jobs import JobStore
+from .halt import InputBlocked
+from .input_validator import load_and_validate
 from .orchestrator import (
     PipelineHalt,
     build_asc_client,
@@ -32,7 +34,6 @@ from .orchestrator import (
     shape_stage,
     submit_stage,
 )
-from .validators.input_validator import InputBlocked, load_and_validate
 
 log = logging.getLogger("asc_pipeline")
 
@@ -122,7 +123,8 @@ def _validate_input(input_path: str) -> int:
 
 
 def _import_console(input_path: str, out_path: str) -> int:
-    from .importer import ConsoleImportError, import_console_document
+    from .console_importer import import_console_document
+    from .halt import ConsoleImportError
     with open(input_path) as fh:
         doc = json.load(fh)
     try:

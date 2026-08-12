@@ -7,6 +7,7 @@ apple_storage_state.json
 # Durable state / artifacts
 *.db
 metadata.json
+output/
 
 # Python
 __pycache__/

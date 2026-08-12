@@ -8,14 +8,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ..contracts.input import PipelineInput
-from .semantic import Finding
-
-
-class InputBlocked(Exception):
-    def __init__(self, findings: list[Finding]):
-        self.findings = findings
-        super().__init__("; ".join(f"{f.field}: {f.message}" for f in findings))
+from .halt import InputBlocked
+from .raw_input import PipelineInput
+from .validators.semantic import Finding
 
 
 def validate_input(raw: dict) -> PipelineInput:

@@ -25,8 +25,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .contracts.input import PipelineInput
-from .validators.input_validator import validate_input
+from .halt import ConsoleImportError
+from .input_validator import validate_input
+from .raw_input import PipelineInput
 
 # Console country names -> Apple territory IDs (ISO 3166-1 alpha-3). Extend as
 # needed; an unknown name is a blocking error, never a guess.
@@ -40,12 +41,6 @@ _COUNTRY_ALPHA3 = {
 }
 
 _PRICE_AMOUNT = re.compile(r"\$(\d+\.\d{2})")
-
-
-class ConsoleImportError(ValueError):
-    def __init__(self, problems: list[str]):
-        self.problems = problems
-        super().__init__("; ".join(problems))
 
 
 @dataclass(frozen=True)

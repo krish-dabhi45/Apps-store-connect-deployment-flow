@@ -25,11 +25,14 @@ import asyncio
 import json
 import logging
 import sys
+from pathlib import Path
 
-from asc_pipeline.auth.session import SessionAuth
 from asc_pipeline.config import load_config
-from asc_pipeline.deploy.handlers import build_handlers
-from asc_pipeline.deploy.jobs import JobStore
+from asc_pipeline.execution.auth.session import SessionAuth
+from asc_pipeline.execution.handlers import build_handlers
+from asc_pipeline.execution.jobs import JobStore
+from asc_pipeline.halt import InputBlocked
+from asc_pipeline.input_validator import load_and_validate
 from asc_pipeline.orchestrator import (
     PipelineHalt,
     build_asc_client,
@@ -40,7 +43,6 @@ from asc_pipeline.orchestrator import (
     shape_stage,
     submit_stage,
 )
-from asc_pipeline.validators.input_validator import InputBlocked, load_and_validate
 
 log = logging.getLogger("run_pipeline")
 
@@ -73,6 +75,13 @@ async def run(args: argparse.Namespace) -> int:
         await llm.aclose()
     log.info("manufacture ok: %d listing(s), %d privacy usage(s)",
              len(submission["listings"]), len(submission["privacyUsages"]))
+
+    # Persist the aggregator's exact output — the same dict deploy consumes —
+    # so every run leaves an inspectable record of what was (or would be) pushed.
+    out_path = Path(args.output_dir) / f"{pi.app.bundle_id}-{pi.app.version_string}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(submission, indent=2, ensure_ascii=False) + "\n")
+    log.info("submission stored: %s", out_path)
 
     # 3. Shape.
     plan = shape_stage(submission, pi)
@@ -123,6 +132,8 @@ async def run(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Run the entire ASC pipeline in one command.")
     p.add_argument("--input", required=True, help="path to input.json")
+    p.add_argument("--output-dir", default="output",
+                   help="folder for the stored submission JSON (default: output/)")
     p.add_argument("--dry-run", action="store_true", help="manufacture + shape only, no deploy")
     p.add_argument("--submit", action="store_true", help="also create the review submission after deploy")
     p.add_argument("--yes", action="store_true", help="skip the interactive submit confirmation")

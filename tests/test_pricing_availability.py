@@ -14,8 +14,8 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from asc_pipeline.auth.jwt_token import JWTConfig, TokenProvider
-from asc_pipeline.deploy.asc_client import AscClient
+from asc_pipeline.execution.asc_client import AscClient
+from asc_pipeline.execution.auth.jwt_token import JWTConfig, TokenProvider
 
 THROWAWAY = str(
     Path("/tmp/claude-1000/-home-beetonz-Research-Apps-store-deployement"

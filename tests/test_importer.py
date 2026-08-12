@@ -13,7 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from asc_pipeline.importer import ConsoleImportError, import_console_document
+from asc_pipeline.console_importer import import_console_document
+from asc_pipeline.halt import ConsoleImportError
 
 CONSOLE_PATH = Path(__file__).resolve().parents[1] / "examples" / "console" / "dailyplanner-console.json"
 CONSOLE_DOC = json.loads(CONSOLE_PATH.read_text())

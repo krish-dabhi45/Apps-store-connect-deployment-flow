@@ -19,17 +19,10 @@ from __future__ import annotations
 
 from typing import Awaitable, Callable
 
+from ..halt import HaltForHuman, RetriableError
 from .jobs import PHASE_ORDER, Job, JobStore, Phase, Status
 
 Handler = Callable[[Job], Awaitable[None]]
-
-
-class RetriableError(RuntimeError):
-    pass
-
-
-class HaltForHuman(RuntimeError):
-    pass
 
 
 async def run(
