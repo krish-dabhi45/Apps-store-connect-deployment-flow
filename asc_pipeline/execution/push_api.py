@@ -10,16 +10,27 @@ from __future__ import annotations
 import asyncio
 from decimal import Decimal
 
-from ..halt import RetriableError
+from ..halt import HaltForHuman, RetriableError
 from .asc_client import AscClient
 from .jobs import Job
 
 
 async def push_api_handler(job: Job, client: AscClient) -> None:
     plan = job.payload["plan"]
-    app_id = await client.find_app_id(plan["bundle_id"])
+    # ensure_app_stage resolves/creates the app before deploy and seeds app_id into
+    # the payload, so the common path skips this lookup entirely. Fall back to a
+    # live find (and the human-gate halt) when it was not pre-resolved — e.g. a
+    # job created without the pre-stage, or a resume after payload trimming.
+    app_id = job.payload.get("app_id") or await client.find_app_id(plan["bundle_id"])
     if not app_id:
-        raise RetriableError(f"no app found for bundleId {plan['bundle_id']!r}")
+        # Not retriable: the ASC public API cannot create an app record, so
+        # re-issuing the lookup returns the same empty result until the app is
+        # created. Halt as a human gate (no retry-cap burn); resume re-enters this
+        # phase cleanly once the app exists.
+        raise HaltForHuman(
+            f"no app found for bundleId {plan['bundle_id']!r} — create the app "
+            f"in App Store Connect (or upload its first build) so the record "
+            f"exists, then re-run to resume at PUSH_API")
 
     # The five branches below are independent once the app id is known, and each
     # branch's per-locale reconciles are independent, so they run concurrently.

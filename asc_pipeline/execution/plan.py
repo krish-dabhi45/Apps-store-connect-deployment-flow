@@ -16,7 +16,6 @@ _VERSION_LOCALIZATION_FIELDS = (
     "description", "keywords", "promotionalText", "whatsNew", "marketingUrl", "supportUrl",
 )
 
-
 def to_deploy_plan(
     submission: dict,
     *,

@@ -197,6 +197,33 @@ class AscClient:
         items = data.get("data", [])
         return items[0]["id"] if items else None
 
+    # ---- bundle id registration (public REST — no session) ----------------
+    # Registering the bundle ID is the prerequisite for creating an app: the ASC
+    # "New App" dialog only offers already-registered identifiers, and the Iris
+    # backend validates the bundleId string against them. Both endpoints are
+    # public REST (spec-verified: /v1/bundleIds allows GET + POST), so this runs
+    # on the same JWT client, no Iris cookies involved.
+
+    async def find_bundle_id_resource(self, identifier: str) -> str | None:
+        """The bundleIds resource id for a registered identifier, or None. Note
+        this is the bundleIds RESOURCE id, distinct from find_app_id's app id."""
+        data = await self._request("GET", "/v1/bundleIds",
+                                   params={"filter[identifier]": identifier})
+        items = data.get("data", [])
+        return items[0]["id"] if items else None
+
+    async def register_bundle_id(self, identifier: str, name: str, platform: str,
+                                 seed_id: str | None = None) -> str:
+        """POST /v1/bundleIds. `platform` is a BundleIdPlatform enum value
+        (IOS/MAC_OS/UNIVERSAL). Returns the new resource id. Idempotency is the
+        caller's job — Apple rejects a duplicate identifier — so find first."""
+        attributes = {"identifier": identifier, "name": name, "platform": platform}
+        if seed_id:
+            attributes["seedId"] = seed_id
+        data = await self._request("POST", "/v1/bundleIds",
+                                   json={"data": {"type": "bundleIds", "attributes": attributes}})
+        return data["data"]["id"]
+
     async def primary_app_info_id(self, app_id: str) -> str:
         data = await self._request("GET", f"/v1/apps/{app_id}/appInfos")
         items = data.get("data", [])

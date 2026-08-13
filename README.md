@@ -6,12 +6,15 @@ is defined as the app version reaching `appVersionState = READY_FOR_DISTRIBUTION
 verified by reading Apple's live record — never by an HTTP 200.
 
 > Status: **fully wired and executable end-to-end.** The complete flow
-> (validate → manufacture → shape → deploy phases → submit → poll) runs via
-> `python -m asc_pipeline`. It has been verified end-to-end against an in-memory
-> ASC API (real orchestrator/handlers/client code). Live runs need a real app in
-> App Store Connect plus filled `.env` credentials; the Iris phase-3 privacy push
-> (interactive 2FA) is the one path not exercisable headless — it's skippable and
-> defaults off. See [GUIDE.md](GUIDE.md).
+> (validate → [manufacture ∥ provision app] → shape → deploy phases → submit →
+> poll) runs via `python -m asc_pipeline`. It has been verified end-to-end against
+> an in-memory ASC API (real orchestrator/handlers/client code). Live runs need
+> filled `.env` credentials; the app record is created automatically when missing
+> (bundle-ID registration over REST + app creation over the Iris backend using the
+> persisted session), or an existing app is reused. The Iris paths (app creation
+> and the phase-3 privacy push) need a persisted session and are not exercisable
+> headless without one — the privacy push is skippable and defaults off. See
+> [GUIDE.md](GUIDE.md).
 
 ## Architecture
 
@@ -21,6 +24,12 @@ Two sections. Manufacture is a pure function; deploy is durable and phased.
 input.json  (app, concept, legal, urls, privacy, review, deploy)
    │
    ▼  Input Validator  (hard-block on missing legal / DSA declarations)
+   │
+   ├───────────────► PROVISION APP  (runs concurrently with manufacture)
+   │                   find app by bundle_id ─ exists? reuse its id
+   │                   missing? register bundle ID (REST) → create app (Iris,
+   │                   session cookies) → read back on REST. Idempotent; the
+   │                   REST find is one GET overlapped with LLM latency.
    │
 SECTION 1 — MANUFACTURE  (pure, no network)     LangGraph, 2 LLM agents + 1 pure step
    │   START ─fan out─► Agent-1 Content   (LLM → JSON → validate limits + ageRating → repair)
@@ -52,25 +61,27 @@ is enough. LangGraph is used only for the manufacture agent graph.
 | Path | Role | Status |
 |---|---|---|
 | [asc_pipeline/config.py](asc_pipeline/config.py) | Env/`.env` config (Pydantic, secrets redacted) | done, tested |
-| [asc_pipeline/contracts/submission.py](asc_pipeline/contracts/submission.py) | `Submission` handoff object, exact ASC field names | done, tested |
+| [asc_pipeline/generation/submission.py](asc_pipeline/generation/submission.py) | `Submission` handoff object, exact ASC field names | done, tested |
 | [asc_pipeline/validators/](asc_pipeline/validators/) | limits (Apple docs), OpenAPI enum reader, ported precheck | done, tested |
-| [asc_pipeline/auth/jwt_token.py](asc_pipeline/auth/jwt_token.py) | ES256 JWT (port of fastlane `token.rb`) | done, tested |
-| [asc_pipeline/llm/pool.py](asc_pipeline/llm/pool.py) | 2-key NVIDIA pool, token buckets, 429 reroute, breaker | done, tested |
-| [asc_pipeline/manufacture/graph.py](asc_pipeline/manufacture/graph.py) | LangGraph fan-out: 2 LLM agents (Content / Privacy) + deterministic Normalizer + validators + repair + aggregate | done, tested |
-| [asc_pipeline/manufacture/yaml_io.py](asc_pipeline/manufacture/yaml_io.py) | agent **JSON** output → dict (strips ``` fences; YAML loader only as a lenient fallback — nothing in the pipeline reads or writes `.yml`) | done |
+| [asc_pipeline/execution/auth/jwt_token.py](asc_pipeline/execution/auth/jwt_token.py) | ES256 JWT (port of fastlane `token.rb`) | done, tested |
+| [asc_pipeline/generation/llm/pool.py](asc_pipeline/generation/llm/pool.py) | 2-key NVIDIA pool, token buckets, 429 reroute, breaker | done, tested |
+| [asc_pipeline/generation/graph.py](asc_pipeline/generation/graph.py) | LangGraph fan-out: 2 LLM agents (Content / Privacy) + deterministic Normalizer + validators + repair + aggregate | done, tested |
+| [asc_pipeline/generation/yaml_io.py](asc_pipeline/generation/yaml_io.py) | agent **JSON** output → dict (strips ``` fences; YAML loader only as a lenient fallback — nothing in the pipeline reads or writes `.yml`) | done |
 | [asc_pipeline/validators/privacy_catalog.py](asc_pipeline/validators/privacy_catalog.py) | Apple privacy tokens (dataProtections set, token pattern) | done |
-| [asc_pipeline/deploy/jobs.py](asc_pipeline/deploy/jobs.py) | Durable job store (SQLite now, Postgres DDL noted) | done, tested |
-| [asc_pipeline/deploy/state_machine.py](asc_pipeline/deploy/state_machine.py) | 3-phase runner, halt/resume, human-halt handling | done, tested |
-| [asc_pipeline/deploy/asc_client.py](asc_pipeline/deploy/asc_client.py) | ASC REST client; idempotent reconcile, 429/5xx backoff, concurrency cap, reads `appVersionState` | done, tested |
-| [asc_pipeline/contracts/input.py](asc_pipeline/contracts/input.py) | `input.json` contract, required-no-default legal fields | done |
-| [asc_pipeline/validators/input_validator.py](asc_pipeline/validators/input_validator.py) | Input Validator (hard-block legal/DSA) | done |
-| [asc_pipeline/llm/nvidia_client.py](asc_pipeline/llm/nvidia_client.py) | concrete NVIDIA client over the pool (per-agent, per-call temperature) | done |
-| [asc_pipeline/manufacture/normalizer.py](asc_pipeline/manufacture/normalizer.py) | Field Normalizer — copyright / releaseType / territories / pricePoint, deterministic, replaces the former Agent-3 | done, tested |
-| [asc_pipeline/deploy/plan.py](asc_pipeline/deploy/plan.py) | deploy shaping into the 3 ASC resources | done |
-| [asc_pipeline/deploy/handlers.py](asc_pipeline/deploy/handlers.py) | phase handlers bound to the ASC client | done |
-| [asc_pipeline/deploy/poller.py](asc_pipeline/deploy/poller.py) | appVersionState poller | done |
+| [asc_pipeline/execution/jobs.py](asc_pipeline/execution/jobs.py) | Durable job store (SQLite now, Postgres DDL noted) | done, tested |
+| [asc_pipeline/execution/phase_runner.py](asc_pipeline/execution/phase_runner.py) | 3-phase runner, halt/resume, human-halt handling | done, tested |
+| [asc_pipeline/execution/asc_client.py](asc_pipeline/execution/asc_client.py) | ASC REST client; idempotent reconcile, 429/5xx backoff, concurrency cap, reads `appVersionState` | done, tested |
+| [asc_pipeline/raw_input.py](asc_pipeline/raw_input.py) | `input.json` contract, required-no-default legal fields | done |
+| [asc_pipeline/input_validator.py](asc_pipeline/input_validator.py) | Input Validator (hard-block legal/DSA) | done |
+| [asc_pipeline/generation/llm/nvidia_client.py](asc_pipeline/generation/llm/nvidia_client.py) | concrete NVIDIA client over the pool (per-agent, per-call temperature) | done |
+| [asc_pipeline/generation/field_normalizer.py](asc_pipeline/generation/field_normalizer.py) | Field Normalizer — copyright / releaseType / territories / pricePoint, deterministic, replaces the former Agent-3 | done, tested |
+| [asc_pipeline/execution/plan.py](asc_pipeline/execution/plan.py) | deploy shaping into the 3 ASC resources | done |
+| [asc_pipeline/execution/handlers.py](asc_pipeline/execution/handlers.py) | phase handlers bound to the ASC client | done |
+| [asc_pipeline/execution/iris_client.py](asc_pipeline/execution/iris_client.py) | Iris backend client — `POST /iris/v1/apps` app creation (cookie auth), JSON:API body builder ported from tddworks/asc-cli | done, tested (offline) |
+| [asc_pipeline/execution/app_provision.py](asc_pipeline/execution/app_provision.py) | `ensure_app` — REST find → register bundle ID + Iris create → REST read-back; idempotent; runs concurrently with manufacture | done, tested (offline) |
+| [asc_pipeline/execution/poller.py](asc_pipeline/execution/poller.py) | appVersionState poller | done |
 | [asc_pipeline/orchestrator.py](asc_pipeline/orchestrator.py) + [asc_pipeline/__main__.py](asc_pipeline/__main__.py) | stages + `python -m asc_pipeline` CLI | done |
-| [asc_pipeline/auth/session.py](asc_pipeline/auth/session.py) | hashcash port (done); full Iris SRP-6a/2FA login | **partial** |
+| [asc_pipeline/execution/auth/session.py](asc_pipeline/execution/auth/session.py) | hashcash port (done); full Iris SRP-6a/2FA login | **partial** |
 | multi-worker claim/lease + shared rate limiter | needed before adding workers | **pending** |
 
 ## Ground truth
@@ -102,21 +113,27 @@ complete, validated `input.json` files: [examples/](examples/).
 ## What runs today
 
 Verified **offline**, no network and no secrets — `python tests/run_all.py`
-(8 files / 61 tests):
+(12 files / 93 tests):
 
 - **Manufacture graph** against any `LLMClient` implementation (a fake in tests).
 - **Config** load, validation and secret redaction.
 - **JWT** generation (ES256), and the full **deploy state machine** with halt/resume.
 - **`AscClient`** against a mock Apple transport: reconcile, 429/5xx retry,
   concurrency cap, price points, territory availability.
+- **App provisioning** against a mock Iris transport: the JSON:API create body,
+  the five required headers, cookie extraction, and every `ensure_app` branch
+  (existing app reused, missing app created + read back, bundle-ID registration,
+  halt when no session or no name).
 
 Verified **end-to-end against an in-memory ASC API** using the real
 orchestrator, handlers and client code.
 
-**Never exercised against live Apple or live NVIDIA.** Those runs need a real app
-in App Store Connect and filled `.env` credentials. One path remains unproven
-regardless: the Iris phase-3 privacy push (interactive 2FA, skippable and off by
-default). See Known gaps in [GUIDE.md](GUIDE.md).
+**Never exercised against live Apple or live NVIDIA.** Those runs need filled
+`.env` credentials. App creation additionally needs a persisted Iris session and
+the exact `POST /iris/v1/apps` payload confirmed against a real Apple `201` (it is
+ported from a working client but not yet live-verified). Two paths remain unproven
+regardless without a session: app creation over Iris, and the phase-3 privacy push
+(interactive 2FA, skippable and off by default). See Known gaps in [GUIDE.md](GUIDE.md).
 
 ## Design principles (locked)
 
@@ -129,4 +146,11 @@ default). See Known gaps in [GUIDE.md](GUIDE.md).
   never spend a deploy-phase attempt.
 - Keyword limit is UTF-8 **bytes** (100), not characters.
 - Bundle ID and SKU are untouchable passthrough.
-- Privacy Data Types go through Iris (session auth), not the REST API.
+- App creation and Privacy Data Types go through the Iris backend (session-cookie
+  auth); bundle-ID registration and all metadata go through the REST API (JWT).
+  App creation is guarded (REST find first) and read back on REST, so a resume
+  never double-creates and everything downstream stays on the JWT client.
+- `app.name` is a provisional title used only when creating a new app record; the
+  generated store name is reconciled during deploy. `app.user_access` (FULL /
+  LIMITED) is recorded but NOT sent at creation — Apple has no such field on the
+  create call; it is applied via a separate roles step.

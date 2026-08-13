@@ -18,3 +18,4 @@ venv/
 .claude/
 .ruff_cache/
 memory.txt
+examples/

@@ -1,98 +1,164 @@
 {
-  "app": {
-    "bundle_id": "com.tinyhabit.streakly",
-    "sku": "TH-STREAKLY-IOS-003",
-    "primary_category": "PRODUCTIVITY",
-    "version_string": "3.4.1",
-    "copyright": "2026 Tiny Habit Labs Inc.",
-    "primary_locale": "en-US",
-    "platform": "IOS"
-  },
-  "concept": {
-    "pitch": "A habit tracker that turns daily routines into visible streaks, with reminders, weekly reviews and an optional account to sync across devices.",
-    "features": [
-      "unlimited habits with custom schedules",
-      "streak calendar and weekly review",
-      "reminders that adapt to the time you usually finish",
-      "optional account to sync across iPhone and iPad",
-      "widgets and Apple Watch complications"
-    ],
-    "audience": "people building daily routines who want progress they can see",
-    "tone": "encouraging but not preachy"
-  },
-  "legal": {
-    "uses_non_exempt_encryption": false,
-    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
-    "dsa_trader_status_confirmed": true
-  },
-  "urls": {
-    "marketing_url": "https://tinyhabit.app",
-    "support_url": "https://tinyhabit.app/support"
-  },
-  "privacy": {
-    "collects_data": true,
-    "collected": [
+  "app_level_info": {
+    "fields": [
       {
-        "data": "email address",
-        "purpose": "creating and signing in to the sync account",
-        "linked_to_user": true,
-        "used_for_tracking": false
+        "field": "Bundle ID",
+        "example_value": "com.example.flutter.screen.time"
       },
       {
-        "data": "user ID",
-        "purpose": "linking synced habits to the account",
-        "linked_to_user": true,
-        "used_for_tracking": false
+        "field": "SKU",
+        "example_value": "FLUTTER-SCREENTIME-IOS-003"
       },
       {
-        "data": "device identifier",
-        "purpose": "measuring third-party ad campaigns; shared with the ad network",
-        "linked_to_user": false,
-        "used_for_tracking": true
+        "field": "Primary Category",
+        "example_value": "Productivity"
       },
       {
-        "data": "advertising data",
-        "purpose": "third-party advertising; combined with data from other companies",
-        "linked_to_user": false,
-        "used_for_tracking": true
+        "field": "Content Rights",
+        "example_value": "No, it does not use, show, or access third-party content"
       },
       {
-        "data": "product interaction events",
-        "purpose": "analytics on which features are used",
-        "linked_to_user": false,
-        "used_for_tracking": false
-      },
-      {
-        "data": "crash logs",
-        "purpose": "diagnosing and fixing crashes",
-        "linked_to_user": false,
-        "used_for_tracking": false
+        "field": "Digital Services Act (DSA) Status",
+        "example_value": {
+          "trader_status": "This is a trader account"
+        }
       }
     ]
   },
-  "review": {
-    "contact_first_name": "Priya",
-    "contact_last_name": "Raman",
-    "contact_email": "appstore@tinyhabit.app",
-    "contact_phone": "+14155550142",
-    "demo_account_required": true,
-    "demo_account_name": "review@tinyhabit.app",
-    "demo_account_password": "AppReview-2026-Streakly"
+  "version_level_info": {
+    "fields": [
+      {
+        "field": "Support URL",
+        "example_value": "https://beetonz.com/apps/flutter-screen-time/support"
+      },
+      {
+        "field": "Marketing URL",
+        "example_value": "https://beetonz.com/apps/flutter-screen-time"
+      },
+      {
+        "field": "Copyright",
+        "example_value": "2026 Beetonz Infotech"
+      }
+    ]
   },
-  "release": {
-    "release_type": "AFTER_APPROVAL"
+  "app_review_information": {
+    "fields": [
+      {
+        "field": "Contact Information",
+        "example_value": {
+          "first_name": "Saurabh",
+          "last_name": "",
+          "phone_number": "",
+          "email": "saurabh.s.beetonz@gmail.com"
+        }
+      },
+      {
+        "field": "Sign-In Information",
+        "example_value": {
+          "sign_in_required": true,
+          "username": "review@beetonz.com",
+          "password": "AppReview-2026-ScreenTime"
+        }
+      }
+    ]
   },
-  "availability": {
-    "all_territories": true,
-    "territories": []
+  "app_privacy": {
+    "fields": [
+      {
+        "field": "Data Types",
+        "example_value": [
+          {
+            "data_type": "email address",
+            "linked_to_you": true,
+            "used_for_tracking": false,
+            "purpose": [
+              "creating and signing in to the sync account"
+            ]
+          },
+          {
+            "data_type": "user ID",
+            "linked_to_you": true,
+            "used_for_tracking": false,
+            "purpose": [
+              "linking synced limits to the account"
+            ]
+          },
+          {
+            "data_type": "device identifier",
+            "linked_to_you": false,
+            "used_for_tracking": true,
+            "purpose": [
+              "measuring third-party ad campaigns; shared with the ad network"
+            ]
+          },
+          {
+            "data_type": "advertising data",
+            "linked_to_you": false,
+            "used_for_tracking": true,
+            "purpose": [
+              "third-party advertising; combined with data from other companies"
+            ]
+          },
+          {
+            "data_type": "product interaction events",
+            "linked_to_you": false,
+            "used_for_tracking": false,
+            "purpose": [
+              "analytics on which features are used"
+            ]
+          },
+          {
+            "data_type": "crash logs",
+            "linked_to_you": false,
+            "used_for_tracking": false,
+            "purpose": [
+              "diagnosing and fixing crashes"
+            ]
+          }
+        ]
+      }
+    ]
   },
-  "price": {
-    "base_territory": "USA",
-    "amount": "0.00",
-    "currency": "USD"
+  "pricing_and_availability": {
+    "fields": [
+      {
+        "field": "App Availability",
+        "example_value": {
+          "availability_option": "All Countries or Regions",
+          "auto_include_future_regions": true,
+          "publish_as_pre_order": false
+        }
+      },
+      {
+        "field": "Price",
+        "example_value": {
+          "price_schedule": {
+            "base_country_or_region": "United States",
+            "selected_price_point": "Free ($0.00)"
+          }
+        }
+      }
+    ]
   },
-  "deploy": {
-    "manual_submit": true,
-    "skip_session": true
+  "build_and_compliance": {
+    "fields": [
+      {
+        "field": "Signed Build",
+        "example_value": {
+          "version": "3.4.1"
+        }
+      },
+      {
+        "field": "Export Compliance",
+        "example_value": {
+          "uses_encryption": false,
+          "exempt": false
+        }
+      }
+    ]
+  },
+  "app_store_description": {
+    "field": "Description",
+    "example_value": "A screen time tracker that shows how long you spend in each app per day, lets you set a daily limit per app, and sends a reminder when you go over it.\n\nFEATURES\n- per-app daily and weekly screen-time breakdown\n- set a time limit for individual apps\n- reminder notification when a limit is reached\n- daily and weekly usage trend charts\n- optional account to sync limits across devices\n\nFor people trying to spend less time on specific apps."
   }
 }

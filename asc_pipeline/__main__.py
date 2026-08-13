@@ -27,8 +27,10 @@ from .input_validator import load_and_validate
 from .orchestrator import (
     PipelineHalt,
     build_asc_client,
+    build_iris_client,
     build_llm_client,
     deploy_stage,
+    ensure_app_stage,
     job_succeeded,
     manufacture_stage,
     shape_stage,
@@ -49,18 +51,19 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
         return EXIT_INPUT
 
     llm = build_llm_client(cfg)
-    try:
-        submission = await manufacture_stage(llm, pi, cfg.llm_max_attempts,
-                                             privacy_temperature=cfg.llm_temperature_privacy)
-    except PipelineHalt as e:
-        for r in e.reasons:
-            log.error("MANUFACTURE HALT: %s", r)
-        return EXIT_MANUFACTURE
-    finally:
-        await llm.aclose()
 
-    plan = shape_stage(submission, pi)
+    # Dry run touches no Apple endpoint: manufacture + shape only.
     if dry_run:
+        try:
+            submission = await manufacture_stage(llm, pi, cfg.llm_max_attempts,
+                                                 privacy_temperature=cfg.llm_temperature_privacy)
+        except PipelineHalt as e:
+            for r in e.reasons:
+                log.error("MANUFACTURE HALT: %s", r)
+            return EXIT_MANUFACTURE
+        finally:
+            await llm.aclose()
+        plan = shape_stage(submission, pi)
         print(json.dumps({"submission": submission, "plan": plan}, indent=2))
         log.info("dry-run: manufacture + shape complete, no deploy")
         return EXIT_OK
@@ -69,9 +72,31 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
     store = JobStore(cfg.job_db_path)
     asc = build_asc_client(cfg)
     session = SessionAuth(cfg.apple_id, cfg.apple_session_state_path)
+    iris = build_iris_client(session)
+    # Manufacture (LLM-bound) and app provisioning (REST/Iris-bound) share no data
+    # and run concurrently, so provisioning hides under LLM latency — for an app
+    # that already exists it is a single overlapped GET, adding no wall-clock.
+    try:
+        submission, app_id = await asyncio.gather(
+            manufacture_stage(llm, pi, cfg.llm_max_attempts,
+                              privacy_temperature=cfg.llm_temperature_privacy),
+            ensure_app_stage(asc, iris, pi),
+        )
+    except PipelineHalt as e:
+        for r in e.reasons:
+            log.error("%s HALT: %s", e.stage.upper(), r)
+        await asc.aclose()
+        return EXIT_MANUFACTURE if e.stage == "manufacture" else EXIT_DEPLOY
+    finally:
+        await llm.aclose()
+        if iris is not None:
+            await iris.aclose()
+
+    plan = shape_stage(submission, pi)
     try:
         job = await deploy_stage(plan, pi.app.bundle_id, store,
-                                 build_handlers(asc, session), cfg.deploy_max_attempts_per_phase)
+                                 build_handlers(asc, session), cfg.deploy_max_attempts_per_phase,
+                                 app_id=app_id)
     finally:
         await asc.aclose()
 

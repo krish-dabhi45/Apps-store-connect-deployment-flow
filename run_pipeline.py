@@ -8,7 +8,9 @@
 
 Stages (all reuse the tested asc_pipeline stages — no logic is duplicated here):
   1. load + validate input.json (hard-block on missing legal/DSA declarations)
-  2. manufacture: Agent-1 Content, Agent-2 Privacy, Agent-3 Normalizer (parallel)
+  2. IN PARALLEL: manufacture (Agent-1 Content, Agent-2 Privacy, Agent-3 Normalizer)
+     AND provision the app record (find it, or register the bundle ID + create it
+     via the Iris backend, then read back) — provisioning hides under LLM latency
   3. shape into the three ASC resources
   4. deploy: validate -> push-API (idempotent reconcile) -> push-session
   5. STOP at the hard manual submit gate  (default)
@@ -31,13 +33,15 @@ from asc_pipeline.config import load_config
 from asc_pipeline.execution.auth.session import SessionAuth
 from asc_pipeline.execution.handlers import build_handlers
 from asc_pipeline.execution.jobs import JobStore
-from asc_pipeline.halt import InputBlocked
-from asc_pipeline.input_validator import load_and_validate
+from asc_pipeline.console_importer import load_input
+from asc_pipeline.halt import ConsoleImportError, InputBlocked
 from asc_pipeline.orchestrator import (
     PipelineHalt,
     build_asc_client,
+    build_iris_client,
     build_llm_client,
     deploy_stage,
+    ensure_app_stage,
     job_succeeded,
     manufacture_stage,
     shape_stage,
@@ -54,50 +58,85 @@ async def run(args: argparse.Namespace) -> int:
     logging.basicConfig(level=cfg.log_level, format="%(levelname)s %(name)s: %(message)s")
 
     # 1. Input validation (before any network / LLM call, before a job exists).
+    #    Accepts either input format: a raw PipelineInput document or an
+    #    ASC-console-shaped one (auto-detected and imported).
     try:
-        pi = load_and_validate(args.input)
+        pi, coverage = load_input(args.input)
     except InputBlocked as e:
         for f in e.findings:
             log.error("INPUT BLOCKED %s: %s", f.field, f.message)
         return EXIT_INPUT
+    except ConsoleImportError as e:
+        for p in e.problems:
+            log.error("CONSOLE IMPORT BLOCKED: %s", p)
+        return EXIT_INPUT
+    for c in coverage:
+        if c.status in ("unsupported", "ignored"):
+            log.info("import %s: %s.%s — %s", c.status, c.section, c.field, c.detail)
     log.info("input valid: %s v%s", pi.app.bundle_id, pi.app.version_string)
-
-    # 2. Manufacture (3 agents in parallel).
-    llm = build_llm_client(cfg)
-    try:
-        submission = await manufacture_stage(
-            llm, pi, cfg.llm_max_attempts, privacy_temperature=cfg.llm_temperature_privacy)
-    except PipelineHalt as e:
-        for r in e.reasons:
-            log.error("MANUFACTURE HALT: %s", r)
-        return EXIT_MANUFACTURE
-    finally:
-        await llm.aclose()
-    log.info("manufacture ok: %d listing(s), %d privacy usage(s)",
-             len(submission["listings"]), len(submission["privacyUsages"]))
 
     # Persist the aggregator's exact output — the same dict deploy consumes —
     # so every run leaves an inspectable record of what was (or would be) pushed.
-    out_path = Path(args.output_dir) / f"{pi.app.bundle_id}-{pi.app.version_string}.json"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(submission, indent=2, ensure_ascii=False) + "\n")
-    log.info("submission stored: %s", out_path)
+    def _store(submission: dict) -> None:
+        log.info("manufacture ok: %d listing(s), %d privacy usage(s)",
+                 len(submission["listings"]), len(submission["privacyUsages"]))
+        out_path = Path(args.output_dir) / f"{pi.app.bundle_id}-{pi.app.version_string}.json"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(submission, indent=2, ensure_ascii=False) + "\n")
+        log.info("submission stored: %s", out_path)
 
-    # 3. Shape.
-    plan = shape_stage(submission, pi)
+    llm = build_llm_client(cfg)
+
+    # 2. Dry run: manufacture + shape only, no Apple contact.
     if args.dry_run:
+        try:
+            submission = await manufacture_stage(
+                llm, pi, cfg.llm_max_attempts, privacy_temperature=cfg.llm_temperature_privacy)
+        except PipelineHalt as e:
+            for r in e.reasons:
+                log.error("MANUFACTURE HALT: %s", r)
+            return EXIT_MANUFACTURE
+        finally:
+            await llm.aclose()
+        _store(submission)
+        plan = shape_stage(submission, pi)
         print(json.dumps({"submission": submission, "plan": plan}, indent=2))
         log.info("dry-run: manufacture + shape complete, no deploy")
         return EXIT_OK
 
-    # 4. Deploy (durable, resumable). validate_runtime() checks the .p8 exists.
+    # 2+4a. Real run. validate_runtime() checks the .p8 exists. Manufacture
+    # (LLM-bound) and app provisioning (REST/Iris-bound) share no data and run
+    # concurrently, so provisioning adds no wall-clock for an existing app.
     cfg.validate_runtime()
     store = JobStore(cfg.job_db_path)
     asc = build_asc_client(cfg)
     session = SessionAuth(cfg.apple_id, cfg.apple_session_state_path)
+    iris = build_iris_client(session)
+    try:
+        submission, app_id = await asyncio.gather(
+            manufacture_stage(llm, pi, cfg.llm_max_attempts,
+                              privacy_temperature=cfg.llm_temperature_privacy),
+            ensure_app_stage(asc, iris, pi),
+        )
+    except PipelineHalt as e:
+        for r in e.reasons:
+            log.error("%s HALT: %s", e.stage.upper(), r)
+        await asc.aclose()
+        return EXIT_MANUFACTURE if e.stage == "manufacture" else EXIT_DEPLOY
+    finally:
+        await llm.aclose()
+        if iris is not None:
+            await iris.aclose()
+    _store(submission)
+
+    # 3. Shape.
+    plan = shape_stage(submission, pi)
+
+    # 4. Deploy (durable, resumable).
     try:
         job = await deploy_stage(plan, pi.app.bundle_id, store,
-                                 build_handlers(asc, session), cfg.deploy_max_attempts_per_phase)
+                                 build_handlers(asc, session), cfg.deploy_max_attempts_per_phase,
+                                 app_id=app_id)
         if not job_succeeded(job):
             log.error("DEPLOY %s at phase %s: %s", job.status.value, job.phase.value, job.last_error)
             log.error("fix the cause and re-run; it resumes at the failed phase (job %s)", job.id)

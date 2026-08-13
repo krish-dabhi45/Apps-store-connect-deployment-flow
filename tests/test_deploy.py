@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.jobs import JobStore, Phase, Status
 from asc_pipeline.execution.phase_runner import run
+from asc_pipeline.execution.push_api import push_api_handler
 from asc_pipeline.halt import HaltForHuman, RetriableError
 
 
@@ -103,6 +104,47 @@ def test_human_halt_not_counted():
     job = asyncio.run(run("j5", store, handlers))
     assert job.status is Status.HALTED and job.phase is Phase.PUSH_SESSION
     assert job.attempt_count == 0  # human gate, not an attempt
+
+
+def test_missing_app_is_a_human_gate_not_a_retriable_error():
+    """The ASC public API cannot create an app record, so an unknown bundleId
+    never resolves by retrying — it must halt as a human gate (no attempt burned,
+    stays HALTED rather than exhausting to FAILED), and resume once the app
+    exists. Verified against push_api_handler directly, then through the runner."""
+
+    class NoAppClient:
+        async def find_app_id(self, bundle_id):
+            return None
+
+    async def direct():
+        job_store = JobStore()
+        job_store.create("napp", {"plan": {"bundle_id": "com.acme.ghost"}})
+        job = job_store.get("napp")
+        try:
+            await push_api_handler(job, NoAppClient())
+            assert False, "expected HaltForHuman"
+        except HaltForHuman as e:
+            assert "com.acme.ghost" in str(e)
+            assert not isinstance(e, RetriableError)
+
+    asyncio.run(direct())
+
+    # Through the runner: HALTED at PUSH_API, attempt NOT counted, and re-running
+    # three times never flips it to FAILED (unlike a RetriableError would).
+    store = JobStore()
+    store.create("napp2", {"plan": {"bundle_id": "com.acme.ghost"}})
+
+    async def ok(job):
+        pass
+
+    async def missing_app(job):
+        await push_api_handler(job, NoAppClient())
+
+    handlers = {Phase.VALIDATE: ok, Phase.PUSH_API: missing_app, Phase.PUSH_SESSION: ok}
+    for _ in range(3):
+        job = asyncio.run(run("napp2", store, handlers))
+    assert job.status is Status.HALTED and job.phase is Phase.PUSH_API
+    assert job.attempt_count == 0
 
 
 if __name__ == "__main__":

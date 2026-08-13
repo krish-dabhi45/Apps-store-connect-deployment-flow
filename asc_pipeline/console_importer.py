@@ -22,12 +22,28 @@ every problem at once.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from .halt import ConsoleImportError
 from .input_validator import validate_input
 from .raw_input import PipelineInput
+
+# Top-level section keys unique to an ASC-console-shaped document. Their presence
+# is what distinguishes it from the raw PipelineInput format (whose top-level
+# keys are app/concept/legal/urls/...). Overlap between the two is impossible,
+# so any one of these is a reliable discriminator.
+_CONSOLE_SECTION_KEYS = frozenset({
+    "app_level_info", "version_level_info", "app_review_information", "app_privacy",
+    "pricing_and_availability", "build_and_compliance", "app_store_description",
+})
+
+
+def is_console_document(doc: dict) -> bool:
+    """True if `doc` is an ASC-console-shaped document rather than raw PipelineInput."""
+    return isinstance(doc, dict) and bool(_CONSOLE_SECTION_KEYS & doc.keys())
 
 # Console country names -> Apple territory IDs (ISO 3166-1 alpha-3). Extend as
 # needed; an unknown name is a blocking error, never a guess.
@@ -100,6 +116,35 @@ def import_console_document(doc: dict) -> tuple[PipelineInput, list[Coverage]]:
         mapped("app_level_info", "Bundle ID", "app.bundle_id (passthrough)")
     if sku:
         mapped("app_level_info", "SKU", "app.sku (passthrough)")
+
+    # App Name and User Access are only consulted when the app record must be
+    # CREATED (it does not yet exist). Both are optional here: an existing-app
+    # document simply omits them and they default.
+    app_name = take("app_level_info", "App Name")
+    if app_name:
+        mapped("app_level_info", "App Name",
+               "app.name (provisional name used only to create a new app record; "
+               "the generated store name is reconciled during deploy)")
+    else:
+        report.append(Coverage("app_level_info", "App Name", "defaulted",
+                               "absent; required only when creating a new app record"))
+
+    access_raw = take("app_level_info", "User Access")
+    user_access = None
+    if isinstance(access_raw, str) and access_raw.strip():
+        a = access_raw.strip().lower()
+        user_access = "FULL" if a.startswith("full") else \
+            "LIMITED" if a.startswith("limited") else None
+        if user_access:
+            mapped("app_level_info", "User Access",
+                   f"app.user_access = {user_access} (recorded only; Apple sets team "
+                   "user access via a separate roles step, not at app creation)")
+        else:
+            problems.append(f"app_level_info.User Access: cannot map {access_raw!r} — "
+                            "expected 'Full Access' or 'Limited Access'")
+    else:
+        report.append(Coverage("app_level_info", "User Access", "defaulted",
+                               "absent; team user-access left unset"))
 
     category_name = take("app_level_info", "Primary Category")
     primary_category = None
@@ -314,6 +359,7 @@ def import_console_document(doc: dict) -> tuple[PipelineInput, list[Coverage]]:
             "bundle_id": bundle_id, "sku": sku, "primary_category": primary_category,
             "version_string": version_string, "copyright": copyright_raw,
             "primary_locale": locale, "platform": "IOS",
+            "name": app_name or "", "user_access": user_access,
         },
         "concept": {"pitch": description},
         "legal": {
@@ -339,3 +385,14 @@ def import_console_document(doc: dict) -> tuple[PipelineInput, list[Coverage]]:
         "price": price,
     }
     return validate_input(pipeline_input), report
+
+
+def load_input(path: str | Path) -> tuple[PipelineInput, list[Coverage]]:
+    """Load an input file in either supported format and return a validated
+    PipelineInput plus a coverage report. A console-shaped document is imported
+    (report describes each field's fate); a raw PipelineInput document is
+    validated directly (empty report — nothing was mapped/dropped)."""
+    doc = json.loads(Path(path).read_text())
+    if is_console_document(doc):
+        return import_console_document(doc)
+    return validate_input(doc), []

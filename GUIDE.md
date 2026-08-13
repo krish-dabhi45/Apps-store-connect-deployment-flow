@@ -41,7 +41,7 @@ This fails loudly if the `.p8` path is missing or wrong.
 No network, no secrets. The fastest proof the core works.
 
 ```bash
-python tests/run_all.py          # 8 files / 61 tests
+python tests/run_all.py          # 12 files / 93 tests
 ```
 
 Run one layer at a time:
@@ -51,11 +51,15 @@ Run one layer at a time:
 | `python tests/test_foundation.py` | contracts, validators, JWT (ES256) | 5 |
 | `python tests/test_config.py` | env loading, secret redaction, bounds | 6 |
 | `python tests/test_pool.py` | NVIDIA key pool: 80 RPM ceiling, 429 reroute, breaker | 3 |
-| `python tests/test_manufacture.py` | agent graph: parallel fan-out, repair loop, aggregate | 11 |
-| `python tests/test_input_and_plan.py` | input hard-blocks + deploy-plan shaping | 15 |
-| `python tests/test_deploy.py` | job store + phase halt/resume | 5 |
+| `python tests/test_nvidia_client.py` | NVIDIA client: streaming, retry, 429 reroute | 8 |
+| `python tests/test_manufacture.py` | agent graph: parallel fan-out, repair loop, aggregate | 13 |
+| `python tests/test_input_and_plan.py` | input hard-blocks + deploy-plan shaping | 16 |
+| `python tests/test_importer.py` | ASC-console document → PipelineInput import | 6 |
+| `python tests/test_bundle_id_flow.py` | bundle_id passthrough end-to-end | 2 |
+| `python tests/test_deploy.py` | job store + phase halt/resume | 6 |
 | `python tests/test_asc_client.py` | reconcile, retry/backoff, concurrency cap | 11 |
 | `python tests/test_pricing_availability.py` | price points, territory availability | 5 |
+| `python tests/test_app_provision.py` | Iris create body/headers, cookie extraction, `ensure_app` find/create/register/halt | 12 |
 
 ---
 
@@ -68,7 +72,7 @@ shape, which is then parsed and validated against the exact expected shape
 
 ```python
 import asyncio
-from asc_pipeline.manufacture.graph import run_manufacture
+from asc_pipeline.generation.graph import run_manufacture
 
 concept = {
     "bundle_id": "com.acme.photo", "sku": "ACME01", "versionString": "1.0.0",
@@ -148,7 +152,7 @@ The live path is the same code with a real base URL and credentials.
 
 ```python
 from asc_pipeline.config import load_config
-from asc_pipeline.auth.jwt_token import JWTConfig, TokenProvider
+from asc_pipeline.execution.auth.jwt_token import JWTConfig, TokenProvider
 
 cfg = load_config(); cfg.validate_runtime()
 tp = TokenProvider(JWTConfig.from_p8_file(cfg.asc_key_id,
@@ -182,12 +186,12 @@ propagates and the phase halts normally.
 ## 4. Drive the deploy state machine **[NOW]**
 
 Job store, halt/resume and skip-session work today with the real handlers in
-`deploy/handlers.py`, or with your own for testing:
+`execution/handlers.py`, or with your own for testing:
 
 ```python
 import asyncio
-from asc_pipeline.deploy.jobs import JobStore, Phase
-from asc_pipeline.deploy.state_machine import run
+from asc_pipeline.execution.jobs import JobStore, Phase
+from asc_pipeline.execution.phase_runner import run
 
 store = JobStore("asc_jobs.db")     # sqlite; Postgres DSN in production
 store.create("job-1", {"bundle_id": "com.acme.photo"})
@@ -240,16 +244,19 @@ halt/failure · `5` other error.
 What happens, in order:
 
 1. **Input Validator** — hard-blocks on missing legal / unconfirmed DSA declarations, before any LLM call costs money.
-2. **Manufacture** — two LLM agents plus the deterministic Field Normalizer, in parallel, each validated against its own schema and repaired on failure.
+2. **Manufacture ∥ Provision app (concurrent)** — manufacture runs two LLM agents plus the deterministic Field Normalizer, each validated and repaired on failure; at the same time `ensure_app` finds the app by `bundle_id` and, if it does not exist, registers the bundle ID (REST) and creates the app on the Iris backend, then reads it back on REST. The two share no data, so provisioning hides under LLM latency — for an existing app it is a single overlapped GET. The resolved app id is seeded into the job so the deploy phase skips its own lookup.
 3. **Deploy shaping** — splits fields across three ASC resources (AppInfoLocalization / AppStoreVersionLocalization / AppStoreVersion); `bundle_id` and SKU pass through untouched.
-4. **Deploy phases** — VALIDATE → PUSH-API (JWT, reconcile) → PUSH-SESSION (Iris), each durable and resumable.
+4. **Deploy phases** — VALIDATE → PUSH-API (JWT, reconcile; uses the pre-resolved app id) → PUSH-SESSION (Iris), each durable and resumable.
 5. **Poll** `appVersionState` until `READY_FOR_DISTRIBUTION`.
 6. **Stop at the manual Submit gate** — `run` never auto-submits. It prints the `submit` command to run after you review in App Store Connect.
 
-Live prerequisites: an app already existing in ASC for the input's `bundle_id`, a
-filled `.env` (issuer id + NVIDIA keys), and — only if `deploy.skip_session` is
-false — an interactive Iris session. With `skip_session: true` (the default) the
-privacy phase is skipped and the flow completes to the manual gate.
+Live prerequisites: a filled `.env` (issuer id + NVIDIA keys). The app record is
+created automatically when it does not exist — that needs a persisted Iris session
+(`APPLE_SESSION_STATE_PATH`) and a non-empty `app.name`; without a session,
+provisioning halts for a human instead of creating. An existing app for the
+input's `bundle_id` is simply reused (no session needed). The phase-3 privacy push
+runs only if `deploy.skip_session` is false; with `skip_session: true` (the
+default) it is skipped and the flow completes to the manual gate.
 
 ---
 
@@ -257,9 +264,11 @@ privacy phase is skipped and the flow completes to the manual gate.
 
 | Gap | Effect | Where |
 |---|---|---|
-| Iris SRP-6a / 2FA login **[PLANNED]** | Phase 3 (App Privacy Data Types) can't run headless; skippable and off by default | [auth/session.py](asc_pipeline/auth/session.py) |
-| Multi-worker claim/lease **[PLANNED]** | Single worker only. Needs `SELECT … FOR UPDATE SKIP LOCKED` + `worker_id`/`locked_until` lease, plus a rate limiter shared across workers | [deploy/jobs.py](asc_pipeline/deploy/jobs.py) |
-| `_agent` does not catch `NvidiaError` | If one agent's LLM call fails at transport level, the other two agents' completed work is discarded | [manufacture/graph.py](asc_pipeline/manufacture/graph.py) |
+| Headless Iris SRP-6a / 2FA login **[PLANNED]** | App creation and phase-3 privacy both use a persisted Playwright `storageState` session; there is no headless SRP login yet, so the session must be established interactively. Without one, app creation halts for a human and the privacy phase is skipped. | [execution/auth/session.py](asc_pipeline/execution/auth/session.py) |
+| Iris `POST /iris/v1/apps` not live-verified **[MOCK]** | The create body/headers are ported from a working client and unit-tested against a mock transport, but not yet confirmed against a real Apple `201`. | [execution/iris_client.py](asc_pipeline/execution/iris_client.py) |
+| `app.user_access` not applied | Recorded from input but not sent at creation (Apple's create call has no such field); needs a separate roles step to take effect. | [execution/app_provision.py](asc_pipeline/execution/app_provision.py) |
+| Multi-worker claim/lease **[PLANNED]** | Single worker only. Needs `SELECT … FOR UPDATE SKIP LOCKED` + `worker_id`/`locked_until` lease, plus a rate limiter shared across workers | [execution/jobs.py](asc_pipeline/execution/jobs.py) |
+| `_agent` does not catch `NvidiaError` | If one agent's LLM call fails at transport level, the other two agents' completed work is discarded | [generation/graph.py](asc_pipeline/generation/graph.py) |
 
 The idempotent reconcile keeps correctness safe under a single worker, but the
 claim/lease work must land before you run more than one.

@@ -1,59 +1,115 @@
 {
-  "app": {
-    "bundle_id": "com.northlight.qrscan",
-    "sku": "NL-QRSCAN-IOS-001",
-    "primary_category": "UTILITIES",
-    "version_string": "1.0.0",
-    "copyright": "2026 Northlight Software Ltd",
-    "primary_locale": "en-US",
-    "platform": "IOS"
+  "app_level_info": {
+    "fields": [
+      {
+        "field": "Bundle ID",
+        "example_value": "com.example.MapWifi"
+      },
+      {
+        "field": "SKU",
+        "example_value": "MAPWIFI-IOS-001"
+      },
+      {
+        "field": "App Name",
+        "example_value": "MapWifi"
+      },
+      {
+        "field": "User Access",
+        "example_value": "Full Access"
+      },
+      {
+        "field": "Primary Category",
+        "example_value": "Utilities"
+      },
+      {
+        "field": "Content Rights",
+        "example_value": "No, it does not use, show, or access third-party content"
+      },
+      {
+        "field": "Digital Services Act (DSA) Status",
+        "example_value": {
+          "trader_status": "This is a trader account"
+        }
+      }
+    ]
   },
-  "concept": {
-    "pitch": "An offline QR and barcode scanner that opens links, keeps scan history on the device, and never asks for an account.",
-    "features": [
-      "scans QR, EAN-13, UPC-A and Code 128",
-      "works with no network connection",
-      "scan history stored on device only",
-      "one tap to copy, share or open a link",
-      "no account, no sign-up, no ads"
-    ],
-    "audience": "people who want a fast scanner without ads or a sign-up wall",
-    "tone": "plain and reassuring"
+  "version_level_info": {
+    "fields": [
+      {
+        "field": "Support URL",
+        "example_value": "https://beetonz.com/apps/Map-wifi/support"
+      },
+      {
+        "field": "Marketing URL",
+        "example_value": "https://beetonz.com/apps/Map-wifi"
+      },
+      {
+        "field": "Copyright",
+        "example_value": "2026 Beetonz Infotech"
+      }
+    ]
   },
-  "legal": {
-    "uses_non_exempt_encryption": false,
-    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
-    "dsa_trader_status_confirmed": true
+  "app_review_information": {
+    "fields": [
+      {
+        "field": "Contact Information",
+        "example_value": {
+          "first_name": "Saurabh",
+          "last_name": "",
+          "phone_number": "",
+          "email": "saurabh.s.beetonz@gmail.com"
+        }
+      }
+    ]
   },
-  "urls": {
-    "marketing_url": "https://northlight.software/qrscan",
-    "support_url": "https://northlight.software/qrscan/support"
+  "app_privacy": {
+    "fields": [
+      {
+        "field": "Data Types",
+        "example_value": []
+      }
+    ]
   },
-  "privacy": {
-    "collects_data": false,
-    "collected": []
+  "pricing_and_availability": {
+    "fields": [
+      {
+        "field": "App Availability",
+        "example_value": {
+          "availability_option": "All Countries or Regions",
+          "auto_include_future_regions": true,
+          "publish_as_pre_order": false
+        }
+      },
+      {
+        "field": "Price",
+        "example_value": {
+          "price_schedule": {
+            "base_country_or_region": "United States",
+            "selected_price_point": "Free ($0.00)"
+          }
+        }
+      }
+    ]
   },
-  "review": {
-    "contact_first_name": "Maya",
-    "contact_last_name": "Ellison",
-    "contact_email": "appreview@northlight.software",
-    "contact_phone": "+442079460231",
-    "demo_account_required": false
+  "build_and_compliance": {
+    "fields": [
+      {
+        "field": "Signed Build",
+        "example_value": {
+          "version": "1.0.0"
+        }
+      },
+      {
+        "field": "Export Compliance",
+        "example_value": {
+          "uses_encryption": false,
+          "exempt": false
+        }
+      }
+    ]
   },
-  "release": {
-    "release_type": "MANUAL"
-  },
-  "availability": {
-    "all_territories": true,
-    "territories": []
-  },
-  "price": {
-    "base_territory": "USA",
-    "amount": "0.00",
-    "currency": "USD"
-  },
-  "deploy": {
-    "manual_submit": true,
-    "skip_session": true
+  "app_store_description": {
+    "field": "Description",
+    "example_value": "A Wi-Fi utility that shows the strength of the network you are connected to, helps you find the best spot in the house for the router, and keeps a history of speed tests on the device.\n\nFEATURES\n- live signal-strength meter for the connected network\n- room-by-room coverage check to place the router\n- download and upload speed test with history\n- connection details: IP address, gateway, DNS\n- no account and no ads\n\nFor people troubleshooting slow Wi-Fi at home or in a small office."
   }
 }

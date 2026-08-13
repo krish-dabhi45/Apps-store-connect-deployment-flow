@@ -17,6 +17,7 @@ hashcash port (verified line-by-line against fastlane spaceship/hashcash.rb):
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 from pathlib import Path
 
@@ -64,3 +65,16 @@ class SessionAuth:
                 "Set APPLE_SESSION_STATE_PATH to a persisted Playwright storageState."
             )
         return p
+
+    def cookie_header(self) -> str:
+        """Build the `Cookie:` header string the Iris client needs from the
+        persisted Playwright storageState. Same session as the privacy phase — no
+        new auth mechanism. Raises SessionAuthUnavailable if no valid session file
+        exists or it carries no apple.com cookies."""
+        state = json.loads(Path(self.ensure_authenticated()).read_text())
+        parts = [f"{c['name']}={c['value']}" for c in state.get("cookies", [])
+                 if str(c.get("domain", "")).endswith("apple.com")]
+        if not parts:
+            raise SessionAuthUnavailable(
+                "persisted storageState has no apple.com cookies — re-authenticate")
+        return "; ".join(parts)

@@ -1,72 +1,124 @@
 {
-  "app": {
-    "bundle_id": "com.stillwater.ambientscreens",
-    "sku": "SW-AMBIENT-TV-007",
-    "primary_category": "ENTERTAINMENT",
-    "version_string": "2.0.0",
-    "copyright": "2026 Stillwater Media Inc.",
-    "primary_locale": "en-US",
-    "platform": "TV_OS"
-  },
-  "concept": {
-    "pitch": "Ambient 4K scenes for the living room television, with matching recorded audio and no music, controlled entirely from the Siri Remote.",
-    "features": [
-      "sixty 4K HDR scenes shot on location",
-      "original field audio, no soundtrack",
-      "sleep timer and scheduled overnight playback",
-      "no advertising and no account",
-      "downloads a scene once and replays it offline"
-    ],
-    "audience": "households that leave the television on for atmosphere",
-    "tone": "quiet and unhurried"
-  },
-  "legal": {
-    "uses_non_exempt_encryption": false,
-    "content_rights_declaration": "USES_THIRD_PARTY_CONTENT",
-    "dsa_trader_status_confirmed": true
-  },
-  "urls": {
-    "marketing_url": "https://stillwater.media/ambientscreens",
-    "support_url": "https://stillwater.media/ambientscreens/support"
-  },
-  "privacy": {
-    "collects_data": true,
-    "collected": [
+  "app_level_info": {
+    "fields": [
       {
-        "data": "crash logs",
-        "purpose": "diagnosing and fixing crashes",
-        "linked_to_user": false,
-        "used_for_tracking": false
+        "field": "Bundle ID",
+        "example_value": "com.example.zenithAsmr"
       },
       {
-        "data": "product interaction events",
-        "purpose": "analytics on which scenes are played",
-        "linked_to_user": false,
-        "used_for_tracking": false
+        "field": "SKU",
+        "example_value": "ZENITHASMR-IOS-007"
+      },
+      {
+        "field": "Primary Category",
+        "example_value": "Entertainment"
+      },
+      {
+        "field": "Content Rights",
+        "example_value": "Yes, it contains, shows, or accesses third-party content"
+      },
+      {
+        "field": "Digital Services Act (DSA) Status",
+        "example_value": {
+          "trader_status": "This is a trader account"
+        }
       }
     ]
   },
-  "review": {
-    "contact_first_name": "Daniel",
-    "contact_last_name": "Ortiz",
-    "contact_email": "review@stillwater.media",
-    "contact_phone": "+13235550188",
-    "demo_account_required": false
+  "version_level_info": {
+    "fields": [
+      {
+        "field": "Support URL",
+        "example_value": "https://beetonz.com/apps/zenith-asmr/support"
+      },
+      {
+        "field": "Marketing URL",
+        "example_value": "https://beetonz.com/apps/zenith-asmr"
+      },
+      {
+        "field": "Copyright",
+        "example_value": "2026 Beetonz Infotech"
+      }
+    ]
   },
-  "release": {
-    "release_type": "MANUAL"
+  "app_review_information": {
+    "fields": [
+      {
+        "field": "Contact Information",
+        "example_value": {
+          "first_name": "Saurabh",
+          "last_name": "",
+          "phone_number": "",
+          "email": "saurabh.s.beetonz@gmail.com"
+        }
+      }
+    ]
   },
-  "availability": {
-    "all_territories": true,
-    "territories": []
+  "app_privacy": {
+    "fields": [
+      {
+        "field": "Data Types",
+        "example_value": [
+          {
+            "data_type": "crash logs",
+            "linked_to_you": false,
+            "used_for_tracking": false,
+            "purpose": [
+              "diagnosing and fixing crashes"
+            ]
+          },
+          {
+            "data_type": "product interaction events",
+            "linked_to_you": false,
+            "used_for_tracking": false,
+            "purpose": [
+              "analytics on which scenes are played"
+            ]
+          }
+        ]
+      }
+    ]
   },
-  "price": {
-    "base_territory": "USA",
-    "amount": "9.99",
-    "currency": "USD"
+  "pricing_and_availability": {
+    "fields": [
+      {
+        "field": "App Availability",
+        "example_value": {
+          "availability_option": "All Countries or Regions",
+          "auto_include_future_regions": true,
+          "publish_as_pre_order": false
+        }
+      },
+      {
+        "field": "Price",
+        "example_value": {
+          "price_schedule": {
+            "base_country_or_region": "United States",
+            "selected_price_point": "$9.99"
+          }
+        }
+      }
+    ]
   },
-  "deploy": {
-    "manual_submit": true,
-    "skip_session": true
+  "build_and_compliance": {
+    "fields": [
+      {
+        "field": "Signed Build",
+        "example_value": {
+          "version": "2.0.0"
+        }
+      },
+      {
+        "field": "Export Compliance",
+        "example_value": {
+          "uses_encryption": false,
+          "exempt": false
+        }
+      }
+    ]
+  },
+  "app_store_description": {
+    "field": "Description",
+    "example_value": "ASMR scenes with matching recorded ambient audio and no music, for relaxing or falling asleep, played full-screen with a sleep timer.\n\nFEATURES\n- sixty ASMR scenes shot on location\n- original field audio, no soundtrack\n- sleep timer and scheduled overnight playback\n- no advertising and no account\n- downloads a scene once and replays it offline\n\nFor people using ambient audio and video to relax or fall asleep."
   }
 }

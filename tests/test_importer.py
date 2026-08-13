@@ -13,7 +13,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from asc_pipeline.console_importer import import_console_document
+from asc_pipeline.console_importer import (
+    import_console_document,
+    is_console_document,
+    load_input,
+)
 from asc_pipeline.halt import ConsoleImportError
 
 CONSOLE_PATH = Path(__file__).resolve().parents[1] / "examples" / "console" / "dailyplanner-console.json"
@@ -134,6 +138,44 @@ def test_missing_dsa_status_blocks():
         assert False, "missing DSA Status must raise ConsoleImportError"
     except ConsoleImportError as e:
         assert any("Digital Services Act (DSA) Status" in p for p in e.problems)
+
+
+def test_load_input_autodetects_console_vs_raw():
+    """load_input routes by format: a console document is imported (non-empty
+    coverage report); a raw PipelineInput document is validated directly (empty
+    report). run_pipeline relies on this to accept either file shape."""
+    examples = Path(__file__).resolve().parents[1] / "examples"
+
+    console_doc = json.loads((examples / "console" / "dailyplanner-console.json").read_text())
+    assert is_console_document(console_doc) is True
+    pi_console, report_console = load_input(examples / "console" / "dailyplanner-console.json")
+    assert pi_console.app.bundle_id == "com.acmeapps.dailyplanner"
+    assert report_console, "importing a console doc must produce a coverage report"
+
+    # A raw PipelineInput doc is not a console doc and imports with no coverage.
+    raw_doc = json.loads((examples / "console" / "dailyplanner-imported.json").read_text())
+    assert is_console_document(raw_doc) is False
+    pi_raw, report_raw = load_input(examples / "console" / "dailyplanner-imported.json")
+    assert pi_raw.app.bundle_id == "com.acmeapps.dailyplanner"
+    assert report_raw == []
+
+
+def test_console_import_error_surfaces_through_load_input():
+    """A blocking console document (missing Primary Category) raises
+    ConsoleImportError from load_input, not a generic schema error."""
+    doc = json.loads(CONSOLE_PATH.read_text())
+    doc["app_level_info"]["fields"] = [
+        f for f in doc["app_level_info"]["fields"] if f["field"] != "Primary Category"
+    ]
+    tmp = CONSOLE_PATH.parent / "_tmp_no_category.json"
+    tmp.write_text(json.dumps(doc))
+    try:
+        load_input(tmp)
+        assert False, "expected ConsoleImportError"
+    except ConsoleImportError as e:
+        assert any("Primary Category" in p for p in e.problems)
+    finally:
+        tmp.unlink()
 
 
 if __name__ == "__main__":

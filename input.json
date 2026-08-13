@@ -6,7 +6,9 @@
     "version_string": "1.0.0",
     "copyright": "2026 Acme Inc.",
     "primary_locale": "en-US",
-    "platform": "IOS"
+    "platform": "IOS",
+    "name": "Acme Photo",
+    "user_access": "FULL"
   },
   "concept": {
     "pitch": "A fast, private photo editor with one-tap filters and batch export.",

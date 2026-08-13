@@ -1,99 +1,132 @@
 {
-  "app": {
-    "bundle_id": "com.pacecircle.runlog",
-    "sku": "PC-RUNLOG-IOS-004",
-    "primary_category": "HEALTH_AND_FITNESS",
-    "version_string": "1.2.0",
-    "copyright": "2026 Pace Circle GmbH",
-    "primary_locale": "en-US",
-    "platform": "IOS"
-  },
-  "concept": {
-    "pitch": "A running log that records route, pace and heart rate, then shows whether this week's training load is heavier or lighter than the last four.",
-    "features": [
-      "GPS route recording with pace splits per kilometre",
-      "heart-rate zones read from Apple Health",
-      "four-week rolling training-load comparison",
-      "export a run as GPX or CSV",
-      "works without a subscription"
-    ],
-    "audience": "recreational runners training for a first half marathon",
-    "tone": "factual and supportive"
-  },
-  "legal": {
-    "uses_non_exempt_encryption": false,
-    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
-    "dsa_trader_status_confirmed": true
-  },
-  "urls": {
-    "marketing_url": "https://pacecircle.de/runlog",
-    "support_url": "https://pacecircle.de/runlog/support"
-  },
-  "privacy": {
-    "collects_data": true,
-    "collected": [
+  "app_level_info": {
+    "fields": [
       {
-        "data": "health data such as heart rate",
-        "purpose": "showing training load inside the app",
-        "linked_to_user": true,
-        "used_for_tracking": false
+        "field": "Bundle ID",
+        "example_value": "ds.gpsmapcamera.com"
       },
       {
-        "data": "fitness and workout data",
-        "purpose": "recording and displaying your runs",
-        "linked_to_user": true,
-        "used_for_tracking": false
+        "field": "SKU",
+        "example_value": "GPSMAPCAMERA-IOS-004"
       },
       {
-        "data": "precise location",
-        "purpose": "recording the route of a run",
-        "linked_to_user": true,
-        "used_for_tracking": false
+        "field": "Primary Category",
+        "example_value": "Photo & Video"
       },
       {
-        "data": "email address",
-        "purpose": "account sign-in and run backup",
-        "linked_to_user": true,
-        "used_for_tracking": false
+        "field": "Content Rights",
+        "example_value": "No, it does not use, show, or access third-party content"
       },
       {
-        "data": "crash logs",
-        "purpose": "diagnosing and fixing crashes",
-        "linked_to_user": false,
-        "used_for_tracking": false
+        "field": "Digital Services Act (DSA) Status",
+        "example_value": {
+          "trader_status": "This is a trader account"
+        }
       }
     ]
   },
-  "review": {
-    "contact_first_name": "Jonas",
-    "contact_last_name": "Berger",
-    "contact_email": "review@pacecircle.de",
-    "contact_phone": "+493030807411",
-    "demo_account_required": true,
-    "demo_account_name": "apple.review@pacecircle.de",
-    "demo_account_password": "RunLog-Review-2026"
-  },
-  "release": {
-    "release_type": "MANUAL"
-  },
-  "availability": {
-    "all_territories": false,
-    "territories": [
-      "AUS",
-      "CAN",
-      "GBR",
-      "IRL",
-      "NZL",
-      "USA"
+  "version_level_info": {
+    "fields": [
+      {
+        "field": "Support URL",
+        "example_value": "https://beetonz.com/apps/gps-map-camera/support"
+      },
+      {
+        "field": "Marketing URL",
+        "example_value": "https://beetonz.com/apps/gps-map-camera"
+      },
+      {
+        "field": "Copyright",
+        "example_value": "2026 Beetonz Infotech"
+      }
     ]
   },
-  "price": {
-    "base_territory": "USA",
-    "amount": "0.00",
-    "currency": "USD"
+  "app_review_information": {
+    "fields": [
+      {
+        "field": "Contact Information",
+        "example_value": {
+          "first_name": "Saurabh",
+          "last_name": "",
+          "phone_number": "",
+          "email": "saurabh.s.beetonz@gmail.com"
+        }
+      }
+    ]
   },
-  "deploy": {
-    "manual_submit": true,
-    "skip_session": true
+  "app_privacy": {
+    "fields": [
+      {
+        "field": "Data Types",
+        "example_value": [
+          {
+            "data_type": "precise location",
+            "linked_to_you": false,
+            "used_for_tracking": false,
+            "purpose": [
+              "stamping the photo with the location it was taken"
+            ]
+          },
+          {
+            "data_type": "photos or videos",
+            "linked_to_you": false,
+            "used_for_tracking": false,
+            "purpose": [
+              "letting the app read and save the stamped photo"
+            ]
+          },
+          {
+            "data_type": "crash logs",
+            "linked_to_you": false,
+            "used_for_tracking": false,
+            "purpose": [
+              "diagnosing and fixing crashes"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "pricing_and_availability": {
+    "fields": [
+      {
+        "field": "App Availability",
+        "example_value": {
+          "availability_option": "All Countries or Regions",
+          "auto_include_future_regions": true,
+          "publish_as_pre_order": false
+        }
+      },
+      {
+        "field": "Price",
+        "example_value": {
+          "price_schedule": {
+            "base_country_or_region": "United States",
+            "selected_price_point": "Free ($0.00)"
+          }
+        }
+      }
+    ]
+  },
+  "build_and_compliance": {
+    "fields": [
+      {
+        "field": "Signed Build",
+        "example_value": {
+          "version": "1.2.0"
+        }
+      },
+      {
+        "field": "Export Compliance",
+        "example_value": {
+          "uses_encryption": false,
+          "exempt": false
+        }
+      }
+    ]
+  },
+  "app_store_description": {
+    "field": "Description",
+    "example_value": "A camera that stamps every photo with the exact GPS location, address and timestamp at the moment it was taken, and shows the shot's position on a map.\n\nFEATURES\n- GPS coordinates, address and timestamp printed on the photo\n- map view showing where each photo was taken\n- custom stamp layout: date format, coordinate format, map style\n- works offline once the map area is downloaded\n- export the stamped photo directly to Photos\n\nFor field workers, surveyors and anyone who needs to prove where a photo was taken."
   }
 }

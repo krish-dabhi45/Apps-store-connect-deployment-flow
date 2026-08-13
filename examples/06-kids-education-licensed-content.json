@@ -1,59 +1,117 @@
 {
-  "app": {
-    "bundle_id": "com.brightbadger.wordgarden",
-    "sku": "BB-WORDGARDEN-IOS-006",
-    "primary_category": "EDUCATION",
-    "version_string": "4.0.0",
-    "copyright": "2026 Bright Badger Learning Ltd",
-    "primary_locale": "en-GB",
-    "platform": "IOS"
+  "app_level_info": {
+    "fields": [
+      {
+        "field": "Bundle ID",
+        "example_value": "ds.kidsstory.com"
+      },
+      {
+        "field": "SKU",
+        "example_value": "KIDSSTORY-IOS-006"
+      },
+      {
+        "field": "Primary Category",
+        "example_value": "Education"
+      },
+      {
+        "field": "Content Rights",
+        "example_value": "Yes, it contains, shows, or accesses third-party content"
+      },
+      {
+        "field": "Digital Services Act (DSA) Status",
+        "example_value": {
+          "trader_status": "This is a trader account"
+        }
+      }
+    ]
   },
-  "concept": {
-    "pitch": "A phonics game for five to seven year olds that teaches letter sounds through illustrated word puzzles, with no ads, no links out and no data collection.",
-    "features": [
-      "forty illustrated phonics levels grouped by letter sound",
-      "narration recorded by a primary school teacher",
-      "no advertising and no external links",
-      "progress saved on the device only",
-      "parent gate before any settings screen"
-    ],
-    "audience": "parents and primary teachers of children aged five to seven",
-    "tone": "warm and simple"
+  "version_level_info": {
+    "fields": [
+      {
+        "field": "Screenshots",
+        "example_value": [
+          {
+            "device_class": "iPhone 6.9\" Display",
+            "locale": "en-GB",
+            "files": []
+          }
+        ]
+      },
+      {
+        "field": "Support URL",
+        "example_value": "https://beetonz.com/apps/kids-story/support"
+      },
+      {
+        "field": "Marketing URL",
+        "example_value": "https://beetonz.com/apps/kids-story"
+      },
+      {
+        "field": "Copyright",
+        "example_value": "2026 Beetonz Infotech"
+      }
+    ]
   },
-  "legal": {
-    "uses_non_exempt_encryption": false,
-    "content_rights_declaration": "USES_THIRD_PARTY_CONTENT",
-    "dsa_trader_status_confirmed": true
+  "app_review_information": {
+    "fields": [
+      {
+        "field": "Contact Information",
+        "example_value": {
+          "first_name": "Saurabh",
+          "last_name": "",
+          "phone_number": "",
+          "email": "saurabh.s.beetonz@gmail.com"
+        }
+      }
+    ]
   },
-  "urls": {
-    "marketing_url": "https://brightbadger.co.uk/wordgarden",
-    "support_url": "https://brightbadger.co.uk/wordgarden/help"
+  "app_privacy": {
+    "fields": [
+      {
+        "field": "Data Types",
+        "example_value": []
+      }
+    ]
   },
-  "privacy": {
-    "collects_data": false,
-    "collected": []
+  "pricing_and_availability": {
+    "fields": [
+      {
+        "field": "App Availability",
+        "example_value": {
+          "availability_option": "All Countries or Regions",
+          "auto_include_future_regions": true,
+          "publish_as_pre_order": false
+        }
+      },
+      {
+        "field": "Price",
+        "example_value": {
+          "price_schedule": {
+            "base_country_or_region": "United States",
+            "selected_price_point": "$2.99"
+          }
+        }
+      }
+    ]
   },
-  "review": {
-    "contact_first_name": "Sarah",
-    "contact_last_name": "Okonkwo",
-    "contact_email": "appreview@brightbadger.co.uk",
-    "contact_phone": "+441613570099",
-    "demo_account_required": false
+  "build_and_compliance": {
+    "fields": [
+      {
+        "field": "Signed Build",
+        "example_value": {
+          "version": "4.0.0"
+        }
+      },
+      {
+        "field": "Export Compliance",
+        "example_value": {
+          "uses_encryption": false,
+          "exempt": false
+        }
+      }
+    ]
   },
-  "release": {
-    "release_type": "AFTER_APPROVAL"
-  },
-  "availability": {
-    "all_territories": true,
-    "territories": []
-  },
-  "price": {
-    "base_territory": "USA",
-    "amount": "2.99",
-    "currency": "USD"
-  },
-  "deploy": {
-    "manual_submit": true,
-    "skip_session": true
+  "app_store_description": {
+    "field": "Description",
+    "example_value": "An illustrated story library for five to ten year olds, narrated aloud, with no ads, no links out and no data collection.\n\nFEATURES\n- a growing library of illustrated stories, narrated aloud\n- word-by-word text highlighting while narration plays\n- no advertising and no external links\n- reading progress saved on the device only\n- parent gate before any settings screen\n\nFor parents and primary teachers of children aged five to ten."
   }
 }

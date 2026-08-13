@@ -12,10 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from asc_pipeline.execution.asc_client import AscApiError, AscClient, ReconcileError
 from asc_pipeline.execution.auth.jwt_token import JWTConfig, TokenProvider
 
-THROWAWAY = str(
-    Path("/tmp/claude-1000/-home-beetonz-Research-Apps-store-deployement"
-         "/8b62ea9d-5ce1-4828-8289-585c9fa730ec/scratchpad/throwaway_p256.pem")
-)
+from tests.throwaway_key import throwaway_p256_path
+
+THROWAWAY = throwaway_p256_path()
 
 
 def make_client(server_state: dict, *, drop_patches: bool = False, rate_limited: bool = False):

@@ -10,6 +10,12 @@ The apps and companies are fictional. The **field values are real**: category ID
 come from Apple's `appCategories` catalog, territory codes are Apple territory IDs
 (ISO 3166-1 alpha-3), and price amounts are genuine App Store tier amounts.
 
+Only [01-free-utility-ios.json](01-free-utility-ios.json) carries the optional
+**"App Name"** and **"User Access"** app-level fields — they are consulted only
+when the app record has to be created (App Name becomes `app.name`; User Access is
+recorded but not sent at creation). The other six omit them and target apps that
+already exist, so they default harmlessly.
+
 ## What each one demonstrates
 
 | File | Platform | Price | Release | Territories | Privacy | Why it exists |
@@ -35,14 +41,19 @@ python run_pipeline.py --input examples/01-free-utility-ios.json --dry-run
 ```
 
 `--dry-run` needs `NVIDIA_API_KEYS` in `.env` (it calls the model) but touches
-neither Apple nor your job database. A full run additionally needs an app that
-already exists in App Store Connect with that exact `bundle_id`.
+neither Apple nor your job database. A full run additionally needs ASC
+credentials; if no app exists for that `bundle_id` it is created (which needs a
+persisted Iris session and an `app.name`), otherwise the existing app is reused.
 
 ## Things that will bite you
 
-- **`bundle_id` must already exist in App Store Connect.** The pipeline pushes
-  metadata to an existing app; it does not create the app record. `push_api`
-  halts with "no app found for bundleId" otherwise.
+- **App creation is automatic when the app is missing.** The pipeline finds the
+  app by `bundle_id`; if it does not exist it registers the bundle ID (public
+  REST) and creates the app on the Iris backend, then reuses it — all idempotent.
+  Creating a new app needs a persisted Iris session (`APPLE_SESSION_STATE_PATH`)
+  and a non-empty `app.name` (console field **"App Name"**); without a session it
+  halts for a human rather than creating. An existing app is reused with no
+  session needed. `bundle_id` is immutable once the app exists.
 - **`primary_category` is not validated offline.** `appCategories` is a live
   Apple resource, not an enum in the vendored spec, so a typo here surfaces only
   when the deploy phase talks to Apple.

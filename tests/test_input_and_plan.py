@@ -35,13 +35,14 @@ def test_shipped_examples_all_validate_and_normalize():
     normalized block — otherwise the documented samples rot silently."""
     import json
 
+    from asc_pipeline.console_importer import load_input
     from asc_pipeline.generation.field_normalizer import normalize_fields
     from asc_pipeline.validators import normalize_rules
 
     examples = sorted((Path(__file__).resolve().parents[1] / "examples").glob("*.json"))
     assert examples, "examples/ is empty"
     for path in examples:
-        pi = validate_input(json.loads(path.read_text()))
+        pi, _report = load_input(path)  # accepts either raw or console-shaped inputs
         findings = normalize_rules.validate_normalized(normalize_fields(to_concept(pi)))
         assert not findings, f"{path.name}: {[f.message for f in findings]}"
 

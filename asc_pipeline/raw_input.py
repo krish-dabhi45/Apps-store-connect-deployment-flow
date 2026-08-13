@@ -40,6 +40,17 @@ class AppIdentity(BaseModel):
     copyright: str
     primary_locale: str = Field(pattern=r"^[a-z]{2}(-[A-Z]{2})?$")
     platform: Platform = "IOS"
+    # Provisional app name used ONLY when the app record must be created (it does
+    # not yet exist in the account). App names are unique across the App Store and
+    # capped at 30 chars. The generated store name from Agent-1 is reconciled onto
+    # the record during deploy, so this is a working title, required (non-empty)
+    # only for a brand-new app; ignored when the app already exists.
+    name: str = Field(default="", max_length=30)
+    # Team user-access level for the app (Full vs Limited). Apple's app-create call
+    # does NOT accept this — user access is set through a separate roles step — so
+    # it is recorded here for that step and deliberately NOT sent to Iris at
+    # creation. Present so the input file can carry the business decision.
+    user_access: Literal["FULL", "LIMITED"] | None = None
 
 
 class ConceptSeed(BaseModel):

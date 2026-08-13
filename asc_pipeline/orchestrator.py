@@ -11,8 +11,11 @@ from __future__ import annotations
 import uuid
 
 from .config import Config
+from .execution.app_provision import ensure_app
 from .execution.asc_client import AscClient
 from .execution.auth.jwt_token import JWTConfig, TokenProvider
+from .execution.auth.session import SessionAuth, SessionAuthUnavailable
+from .execution.iris_client import IrisClient
 from .execution.jobs import Job, JobStore, Status
 from .execution.phase_runner import Handler, Phase
 from .execution.phase_runner import run as run_phases
@@ -51,6 +54,27 @@ def build_asc_client(cfg: Config) -> AscClient:
                      server_error_delay=cfg.asc_server_error_delay)
 
 
+def build_iris_client(session: SessionAuth) -> IrisClient | None:
+    """An Iris client bound to the persisted session's cookies, or None when no
+    session is configured — in which case a missing app halts for a human instead
+    of being created. Reuses the same storageState as the privacy phase."""
+    try:
+        return IrisClient(session.cookie_header())
+    except SessionAuthUnavailable:
+        return None
+
+
+async def ensure_app_stage(asc: AscClient, iris: IrisClient | None,
+                           pi: PipelineInput) -> str:
+    """Verify the app exists (create it via Iris if not) and return its id. Meant
+    to run concurrently with manufacture_stage — it consumes only validated input."""
+    return await ensure_app(
+        asc, iris,
+        bundle_id=pi.app.bundle_id, name=pi.app.name, sku=pi.app.sku,
+        primary_locale=pi.app.primary_locale, platform=pi.app.platform,
+        version_string=pi.app.version_string)
+
+
 async def manufacture_stage(client: LLMClient, pi: PipelineInput, max_attempts: int,
                             privacy_temperature: float = 0.0) -> dict:
     # Copyright formatting lives in generation/field_normalizer.py, inside the graph —
@@ -82,9 +106,15 @@ async def deploy_stage(
     handlers: dict[Phase, Handler],
     max_attempts_per_phase: int,
     job_id: str | None = None,
+    app_id: str | None = None,
 ) -> Job:
     job_id = job_id or f"job-{uuid.uuid4().hex[:12]}"
-    store.create(job_id, {"plan": plan, "bundle_id": bundle_id})
+    payload = {"plan": plan, "bundle_id": bundle_id}
+    # Seed the app id resolved by ensure_app_stage so PUSH_API skips the lookup;
+    # left absent, push_api_handler still finds-or-halts as before (resume-safe).
+    if app_id:
+        payload["app_id"] = app_id
+    store.create(job_id, payload)
     return await run_phases(job_id, store, handlers, max_attempts_per_phase)
 
 

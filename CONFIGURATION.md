@@ -35,7 +35,7 @@ tuning number.
 
 ## Variables
 
-### App Store Connect JWT — consumed by `auth/jwt_token.py`, `deploy/asc_client.py`
+### App Store Connect JWT — consumed by `execution/auth/jwt_token.py`, `execution/asc_client.py`
 
 | Var | Required | Default | Notes |
 |---|---|---|---|
@@ -45,7 +45,7 @@ tuning number.
 | `ASC_TOKEN_DURATION` | no | `500` | Token lifetime in seconds. Default 500; **Apple max 1200 (20 min)** — `config.py` rejects anything outside 1..1200. The token backdates `iat` by 60s automatically (Apple rejects future-issued tokens). |
 | `ASC_BASE_URL` | no | `https://api.appstoreconnect.apple.com` | Only change for testing against a proxy. |
 
-### Apple-side pacing — consumed by `deploy/asc_client.py`
+### Apple-side pacing — consumed by `execution/asc_client.py`
 
 Locale pushes fan out one request per locale, so an uncapped run on a
 many-locale app manufactures the very 429s it then has to survive. These four
@@ -63,7 +63,7 @@ client, so a rate-limit or server blip never spends one of the three
 A non-429, non-5xx `4xx` is **never** retried — it means the request itself is
 wrong, and repeating it cannot help.
 
-### NVIDIA NIM key pool — consumed by `llm/pool.py`
+### NVIDIA NIM key pool — consumed by `generation/llm/pool.py`
 
 | Var | Required | Default | Notes |
 |---|---|---|---|
@@ -76,7 +76,7 @@ wrong, and repeating it cannot help.
 | `NVIDIA_MAX_WAIT_SECONDS` | no | `120` | If the soonest key won't be free within this window, the pool raises `CircuitOpen` and the phase halts instead of hammering. |
 | `NVIDIA_BREAKER_THRESHOLD` | no | `5` | Consecutive failures per key before the circuit opens. |
 
-### Manufacture (LLM agent graph) — consumed by `manufacture/graph.py`
+### Manufacture (LLM agent graph) — consumed by `generation/graph.py`
 
 | Var | Required | Default | Notes |
 |---|---|---|---|
@@ -85,7 +85,7 @@ wrong, and repeating it cannot help.
 | `LLM_TEMPERATURE_PRIVACY` | no | `0.0` | Agent-2 Privacy Mapper. It is an LLM call (not deterministic); keep temperature at 0 so its data-type→Apple-token mapping is stable. The `dataProtections` are derived deterministically from the input flags, not by the model. |
 | `LLM_REQUEST_TIMEOUT` | no | `180` | Per-request read timeout in seconds. Reasoning models (e.g. `step-3.7`) emit thinking tokens before the answer, so a non-streamed completion can take far longer than a normal instruct model. Raise if you see `ReadTimeout`. |
 
-### Deploy — consumed by `deploy/jobs.py`, `deploy/state_machine.py`
+### Deploy — consumed by `execution/jobs.py`, `execution/phase_runner.py`
 
 | Var | Required | Default | Notes |
 |---|---|---|---|
@@ -99,12 +99,18 @@ wrong, and repeating it cannot help.
 | `POLL_INTERVAL_SECONDS` | no | `30` | How often to read `appVersionState`. |
 | `POLL_TIMEOUT_SECONDS` | no | `3600` | Give up waiting for `READY_FOR_DISTRIBUTION` after this. The poller reads `appVersionState` (the enum that has `READY_FOR_DISTRIBUTION`), **not** the legacy `appStoreState`. |
 
-### Phase-3 session auth (Iris) — used later
+### Iris session auth (app creation + phase-3 privacy)
+
+The persisted session gates two things: creating a new app record
+(`POST /iris/v1/apps`) and pushing App Privacy Data Types (phase 3). Reusing an
+existing app and every REST operation (including bundle-ID registration) need no
+session. Without a session, app creation halts for a human and the privacy phase
+is skipped.
 
 | Var | Required | Default | Notes |
 |---|---|---|---|
-| `APPLE_ID` | no (yes for phase 3) | — | Apple ID email for the SRP-6a session used to push App Privacy Data Types. **Secret.** |
-| `APPLE_SESSION_STATE_PATH` | no | — | Path to a persisted Playwright `storageState` JSON (holds the authenticated session cookies). Keep under `secrets/`; gitignored. 2FA is interactive on first login. |
+| `APPLE_ID` | no | — | Apple ID email for the Iris session. **Secret.** |
+| `APPLE_SESSION_STATE_PATH` | no (yes to CREATE an app or run phase 3) | — | Path to a persisted Playwright `storageState` JSON holding the authenticated session cookies (`myacinfo`, `dqsid`, …). The Iris client flattens the apple.com cookies from it into the `Cookie:` header. Keep under `secrets/`; gitignored. 2FA is interactive on first login; the session lasts ~8h. |
 
 ### Misc
 

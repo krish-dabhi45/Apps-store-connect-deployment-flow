@@ -11,10 +11,9 @@ from asc_pipeline.execution.auth.jwt_token import JWTConfig, TokenProvider
 from asc_pipeline.generation.submission import LocalizedListing, Submission
 from asc_pipeline.validators import semantic, spec
 
-THROWAWAY = str(
-    Path("/tmp/claude-1000/-home-beetonz-Research-Apps-store-deployement"
-         "/8b62ea9d-5ce1-4828-8289-585c9fa730ec/scratchpad/throwaway_p256.pem")
-)
+from tests.throwaway_key import throwaway_p256_path
+
+THROWAWAY = throwaway_p256_path()
 
 
 def test_spec_enums():
