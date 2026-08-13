@@ -38,6 +38,14 @@
       {
         "field": "Copyright",
         "example_value": "2026 Beetonz Infotech"
+      },
+      {
+        "field": "What's New",
+        "example_value": [
+          "added a weekly focus report",
+          "faster app-usage sync across devices",
+          "fixed a crash when setting bedtime limits"
+        ]
       }
     ]
   },
@@ -136,6 +144,20 @@
             "base_country_or_region": "United States",
             "selected_price_point": "Free ($0.00)"
           }
+        }
+      },
+      {
+        "field": "In-App Purchases",
+        "example_value": {
+          "subscriptions": [
+            "Weekly",
+            "Yearly"
+          ],
+          "one_time": [
+            "credit packs"
+          ],
+          "terms_url": "https://beetonz.com/apps/flutter-screen-time/terms",
+          "privacy_url": "https://beetonz.com/apps/flutter-screen-time/privacy"
         }
       }
     ]

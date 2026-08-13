@@ -22,7 +22,7 @@ already exist, so they default harmlessly.
 |---|---|---|---|---|---|---|
 | [01-free-utility-ios.json](01-free-utility-ios.json) | iOS | free | MANUAL | all | none | The simplest valid input. No data collection at all, so Agent-2 skips the model entirely. |
 | [02-paid-macos-scheduled.json](02-paid-macos-scheduled.json) | macOS | $19.99 | **SCHEDULED** | 8 listed | crash only | The only file with a scheduled date, an explicit territory list, and a non-iOS platform. |
-| [03-freemium-ads-and-tracking-ios.json](03-freemium-ads-and-tracking-ios.json) | iOS | free | AFTER_APPROVAL | all | 6 types, **2 tracking** | The hardest privacy case: an ad SDK that shares data with a third party, so `used_for_tracking` is true. Also the only demo account on a free app. |
+| [03-freemium-ads-and-tracking-ios.json](03-freemium-ads-and-tracking-ios.json) | iOS | free | AFTER_APPROVAL | all | 6 types, **2 tracking** | The hardest privacy case: an ad SDK that shares data with a third party, so `used_for_tracking` is true. Also the only file with **in-app purchases** (weekly/yearly subs + credit packs → the subscription disclosure block) and a **What's New** changelog. |
 | [04-health-sensitive-data-ios.json](04-health-sensitive-data-ios.json) | iOS | free | MANUAL | 6 listed | 5 types, health + precise location | Sensitive categories linked to identity, plus a review demo account. Limited launch territories. |
 | [05-encrypted-notes-export-compliance.json](05-encrypted-notes-export-compliance.json) | iOS | $4.99 | MANUAL | all | crash only | The only file with `uses_non_exempt_encryption: true` — the app ships its own crypto, so it is not export-exempt. |
 | [06-kids-education-licensed-content.json](06-kids-education-licensed-content.json) | iOS | $2.99 | AFTER_APPROVAL | all | none | `USES_THIRD_PARTY_CONTENT` (licensed art and narration) and a `en-GB` primary locale. |
@@ -57,6 +57,13 @@ persisted Iris session and an `app.name`), otherwise the existing app is reused.
 - **`primary_category` is not validated offline.** `appCategories` is a live
   Apple resource, not an enum in the vendored spec, so a typo here surfaces only
   when the deploy phase talks to Apple.
+- **Subscriptions require real Terms and Privacy URLs.** If `In-App Purchases`
+  lists `subscriptions`, the import hard-blocks unless `terms_url` and
+  `privacy_url` are real `http(s)` URLs — a `[placeholder]` is rejected on review
+  (Apple Guideline 3.1.2). One-time purchases with no subscriptions need neither.
+- **`What's New` must describe real changes.** Whatever you list becomes the
+  version's release notes verbatim (one bullet each); leave it out for a first
+  release. `SKU` is optional and defaults to the `Bundle ID`.
 - **The scheduled date in `02` is `2027-01-15`.** `normalize_rules` rejects a date
   in the past, so once that date passes the file stops validating — move it
   forward.

@@ -41,7 +41,7 @@ This fails loudly if the `.p8` path is missing or wrong.
 No network, no secrets. The fastest proof the core works.
 
 ```bash
-python tests/run_all.py          # 12 files / 93 tests
+python tests/run_all.py          # 14 files / 120 tests
 ```
 
 Run one layer at a time:
@@ -139,6 +139,46 @@ Rules enforced at input time (a violation blocks before any LLM call is paid for
 | `all_territories` and a non-empty `territories` list are mutually exclusive | the two express different intents; picking one for you would be a guess |
 | territories must be uppercase alpha-3 (`USA`, `GBR`, `IND`) | these are Apple's territory IDs, not ISO-2 country codes |
 | `amount` must match `^\d+\.\d{2}$` | it is compared to Apple's price-point `customerPrice` as a Decimal |
+
+---
+
+## 2c. In-app purchases and the version changelog **[NOW]**
+
+`monetization` describes what the app sells *inside* the app (distinct from
+`price`, the download price), and `concept.changelog` lists what changed in this
+version. Both are optional; both are sourced, never invented.
+
+```jsonc
+"concept": {
+  "pitch": "…",
+  "changelog": ["added a weekly report", "fixed a crash on export"]  // omit for a first release
+},
+"monetization": {
+  "subscription_plans": ["Weekly", "Yearly"],   // auto-renewable periods actually offered
+  "one_time_purchases": ["credit packs"],        // non-renewing / consumable
+  "terms_url": "https://example.com/terms",       // REQUIRED with subscriptions
+  "privacy_url": "https://example.com/privacy"    // REQUIRED with subscriptions
+}
+```
+
+What each drives:
+
+- **`monetization`** → a deterministic disclosure block appended verbatim to the
+  end of the description (not written by the model). For the block above it reads:
+  `Subscription Details` / `- Weekly and yearly plans, plus one-time credit packs`
+  / the Apple-required payment, auto-renew and cancel lines / `Terms:` / `Privacy:`.
+  One-time-only purchases omit the auto-renew lines. No purchases → no block.
+- **`concept.changelog`** → Agent-1 writes `whatsNew` as one bullet per listed
+  change and nothing else. Empty changelog → empty `whatsNew` (first release).
+- **`promotionalText`** is now always generated (the only listing field you can
+  change without shipping a new build), grounded in the input.
+
+Rules enforced at input time:
+
+| Rule | Why |
+|---|---|
+| `subscription_plans` present ⇒ `terms_url` and `privacy_url` required and must be real `http(s)` URLs | Apple Review Guideline 3.1.2 — a missing or `[placeholder]` link is a guaranteed rejection |
+| the disclosure is emitted only from `monetization` | Guideline 2.3.1 forbids advertising purchases the app doesn't offer |
 
 `release_type` defaults to `MANUAL` — the only value that never publishes without
 a human acting.

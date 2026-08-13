@@ -129,6 +129,73 @@ def test_exhausts_retries_raises_nvidia_error():
     assert sleeper.calls == [1.0, 2.0]
 
 
+def test_5xx_retries_with_backoff_then_succeeds():
+    """A transient NVIDIA 500/503 is retried like the ASC client retries Apple
+    5xx — not raised immediately the way a 4xx is."""
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] < 3:
+            return httpx.Response(500, json={"message": "Failed to generate completions"})
+        return httpx.Response(200, content=sse("ok"))
+
+    client, sleeper = make_client(handler, retry_backoff_seconds=2.0, retry_backoff_cap_seconds=30.0)
+
+    async def run():
+        out = await client.generate("sys", "user")
+        await client.aclose()
+        return out
+
+    assert asyncio.run(run()) == "ok"
+    assert calls["n"] == 3
+    assert sleeper.calls == [2.0, 4.0]  # doubling backoff between 5xx retries, none after success
+
+
+def test_5xx_exhausts_retries_raises_nvidia_error():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"message": "unavailable"})
+
+    client, sleeper = make_client(handler, max_retries=3, retry_backoff_seconds=1.0,
+                                  retry_backoff_cap_seconds=5.0)
+
+    async def run():
+        try:
+            await client.generate("sys", "user")
+            assert False, "expected NvidiaError"
+        except NvidiaError as e:
+            assert "exhausted 3 attempts" in str(e)
+            assert "503" in str(e)
+        await client.aclose()
+
+    asyncio.run(run())
+    assert sleeper.calls == [1.0, 2.0]  # 2 sleeps across 3 attempts
+
+
+def test_4xx_raises_immediately_without_retry():
+    """A non-429 client error is the request's own fault; retrying cannot help,
+    so it is raised at once with no backoff (distinct from the 5xx path)."""
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(400, json={"message": "bad request"})
+
+    client, sleeper = make_client(handler, max_retries=4)
+
+    async def run():
+        try:
+            await client.generate("sys", "user")
+            assert False, "expected NvidiaError"
+        except NvidiaError as e:
+            assert "NVIDIA 400" in str(e)
+        await client.aclose()
+
+    asyncio.run(run())
+    assert calls["n"] == 1        # no retry on a 4xx
+    assert sleeper.calls == []    # no backoff
+
+
 def test_reasoning_content_deltas_are_dropped():
     """stepfun-ai/step-3.7-flash streams chain-of-thought in delta.reasoning_content
     and the answer in delta.content. Only the answer must survive — thinking

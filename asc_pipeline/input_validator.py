@@ -26,6 +26,23 @@ def validate_input(raw: dict) -> PipelineInput:
             "legal.dsa_trader_status_confirmed", "dsa_unconfirmed",
             "DSA trader status must be confirmed at account level before submission",
         ))
+    # Apple requires auto-renewable subscriptions to link functional Terms and
+    # Privacy URLs in the description (Review Guideline 3.1.2). Hard-block rather
+    # than default: a missing or placeholder URL here is a guaranteed rejection,
+    # and this is exactly the legal class this contract refuses to guess at.
+    if pi.monetization.has_subscriptions:
+        for field in ("terms_url", "privacy_url"):
+            value = getattr(pi.monetization, field)
+            if not value.strip():
+                findings.append(Finding(
+                    f"monetization.{field}", "missing",
+                    f"{field} is required when the app sells auto-renewable "
+                    f"subscriptions (Apple Review Guideline 3.1.2)"))
+            elif not value.startswith(("http://", "https://")):
+                findings.append(Finding(
+                    f"monetization.{field}", "not_a_url",
+                    f"{field} must be a real http(s) URL, got {value!r} — a "
+                    f"placeholder in the description is rejected on review"))
     if findings:
         raise InputBlocked(findings)
     return pi
@@ -50,6 +67,12 @@ def to_concept(pi: PipelineInput) -> dict:
         "features": pi.concept.features,
         "audience": pi.concept.audience,
         "tone": pi.concept.tone,
+        # Drives whatsNew: present = update, empty = first release.
+        "changelog": pi.concept.changelog,
+        # Agent-1 is told purchases exist so it does not write its own terms;
+        # the exact disclosure is appended deterministically from this object.
+        "monetization": pi.monetization,
+        "has_purchases": pi.monetization.has_purchases,
         "marketingUrl": pi.urls.marketing_url,
         "supportUrl": pi.urls.support_url,
         "privacyPolicyUrl": pi.urls.privacy_policy_url,

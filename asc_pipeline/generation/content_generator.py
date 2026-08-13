@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from ..validators import age_rating, limits, semantic
 from .agent_loop import Findings, LLMClient, run_agent
+from .disclosure import append_disclosure
 from .prompts import AGENT1_CONTENT
 
 _CONTENT_LIMITS = {
@@ -14,18 +15,40 @@ _CONTENT_LIMITS = {
     "description": limits.DESCRIPTION_MAX_CHARS, "promotionalText": limits.PROMOTIONAL_TEXT_MAX_CHARS,
     "whatsNew": limits.WHATS_NEW_MAX_CHARS, "reviewNotes": limits.DESCRIPTION_MAX_CHARS,
 }
-_REQUIRED_CONTENT = ("name", "subtitle", "description", "keywords")
+# promotionalText is included: it is a real ASO surface (170 chars, shown above
+# the description) and it is the only listing field Apple lets you change WITHOUT
+# shipping a new build or a review cycle. Leaving it empty forfeits that slot, so
+# it is generated from the input like every other field rather than skipped.
+_REQUIRED_CONTENT = ("name", "subtitle", "description", "keywords", "promotionalText")
 
 
 def build_content_user(concept: dict) -> str:
-    return "\n".join([
+    lines = [
         f"App pitch: {concept.get('pitch', '')}",
         f"Features: {', '.join(concept.get('features', []))}",
         f"Audience: {concept.get('audience', '')}",
         f"Tone: {concept.get('tone', '')}",
         f"Category: {concept.get('primaryCategory', '')}",
-        "First release with no changelog — leave whatsNew empty.",
-    ])
+        f"Version: {concept.get('versionString', '')}",
+    ]
+    # Apple requires a What's New entry on every version after the first, so the
+    # instruction has to follow the actual input instead of always claiming a
+    # first release — that hardcoded claim silently emptied whatsNew even for
+    # version 2.1.0 and 4.0.0 inputs, which Apple rejects.
+    changelog = [c for c in concept.get("changelog", []) if c and c.strip()]
+    if changelog:
+        lines.append("Changes in this version (write whatsNew from exactly these, "
+                     "no invented items): " + "; ".join(changelog))
+    else:
+        lines.append("First release with no changelog — leave whatsNew empty.")
+    # The purchase disclosure is appended deterministically after generation, so
+    # the model must not write its own version of it.
+    if concept.get("has_purchases"):
+        lines.append("This app sells in-app purchases. Do NOT write subscription "
+                     "prices, renewal terms, or Terms/Privacy links — an exact "
+                     "disclosure block is appended automatically after the "
+                     "description you write.")
+    return "\n".join(lines)
 
 
 def _strip_name_redundant_keywords(keywords: str, name: str) -> str:
@@ -67,10 +90,25 @@ def _fit_keywords_to_byte_limit(keywords: str, max_bytes: int) -> str:
     return ",".join(terms)
 
 
-def _validate_content(data) -> tuple[dict, Findings]:
+def _validate_content(data, concept: dict | None = None) -> tuple[dict, Findings]:
     if not isinstance(data, dict):
         return {}, [semantic.Finding("agent1_content", "not_object", "expected a JSON object")]
     findings: Findings = []
+    concept = concept or {}
+    # Append the purchase disclosure BEFORE the limit checks, so the 4000-char
+    # description budget is measured on the text that actually ships. Appending
+    # after validation could push a passing description over Apple's cap.
+    monetization = concept.get("monetization")
+    if monetization is not None and isinstance(data.get("description"), str):
+        data["description"] = append_disclosure(data["description"], monetization)
+    # whatsNew must be non-empty exactly when the input carries a changelog:
+    # Apple requires it on every version after the first, and forbids inventing
+    # changes that did not happen.
+    changelog = [c for c in concept.get("changelog", []) if c and c.strip()]
+    if changelog and not (data.get("whatsNew") or "").strip():
+        findings.append(semantic.Finding(
+            "content.whatsNew", "missing",
+            "whatsNew is required for an update — write it from the supplied changelog"))
     for key in _REQUIRED_CONTENT:
         if not isinstance(data.get(key), str) or not data.get(key):
             findings.append(semantic.Finding(f"content.{key}", "missing", f"{key} missing or empty"))
@@ -92,9 +130,11 @@ def _validate_content(data) -> tuple[dict, Findings]:
 
 def make_agent1_content(client: LLMClient, max_attempts: int, temperature: float | None = None):
     async def node(state: "ManufactureState") -> dict:
+        concept = state["concept"]
         value, feedback = await run_agent(
-            client, "agent1_content", AGENT1_CONTENT, build_content_user(state["concept"]),
-            temperature, max_attempts, _validate_content)
+            client, "agent1_content", AGENT1_CONTENT, build_content_user(concept),
+            temperature, max_attempts,
+            lambda data: _validate_content(data, concept))
         if value is None:
             return {"findings": [semantic.Finding("agent1_content", "repair_exhausted", feedback or "")]}
         return {"content": value}

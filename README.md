@@ -21,7 +21,7 @@ verified by reading Apple's live record — never by an HTTP 200.
 Two sections. Manufacture is a pure function; deploy is durable and phased.
 
 ```
-input.json  (app, concept, legal, urls, privacy, review, deploy)
+input.json  (app, concept, legal, urls, privacy, review, deploy, monetization)
    │
    ▼  Input Validator  (hard-block on missing legal / DSA declarations)
    │
@@ -113,7 +113,7 @@ complete, validated `input.json` files: [examples/](examples/).
 ## What runs today
 
 Verified **offline**, no network and no secrets — `python tests/run_all.py`
-(12 files / 93 tests):
+(14 files / 120 tests):
 
 - **Manufacture graph** against any `LLMClient` implementation (a fake in tests).
 - **Config** load, validation and secret redaction.
@@ -145,7 +145,8 @@ regardless without a session: app creation over Iris, and the phase-3 privacy pu
 - Transient Apple failures (429, 5xx) are retried inside the client, so they
   never spend a deploy-phase attempt.
 - Keyword limit is UTF-8 **bytes** (100), not characters.
-- Bundle ID and SKU are untouchable passthrough.
+- Bundle ID is untouchable passthrough; SKU too, and it defaults to the bundle id when omitted (both are account-private identifiers, never customer-facing).
+- The in-app-purchase disclosure appended to the description is deterministic code, not an LLM field — Apple requires exact renewal terms and functional Terms/Privacy links for subscriptions (Guideline 3.1.2) and rejects metadata for purchases the app doesn't offer (2.3.1). It is emitted verbatim from the declared `monetization` block, or not at all. `whatsNew` is written only from a supplied `changelog`; `promotionalText` is always generated (the one field editable without a new build).
 - App creation and Privacy Data Types go through the Iris backend (session-cookie
   auth); bundle-ID registration and all metadata go through the REST API (JWT).
   App creation is guarded (REST find first) and read back on REST, so a resume

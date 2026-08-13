@@ -22,6 +22,67 @@ CONTENT = {
     "keywords": "photo,editor,filter", "promotionalText": "New filters!", "whatsNew": "",
     "reviewNotes": "No login required.", "ageRating": default_age_rating(),
 }
+def test_repair_feedback_names_the_failing_field():
+    """`name` and `subtitle` share a 30-char limit, so a bare "38 chars > 30 char
+    limit" leaves the model guessing which to shorten — and each wrong guess costs
+    a full regeneration. The feedback must carry the field name."""
+    from asc_pipeline.generation.agent_loop import run_agent
+    from asc_pipeline.validators import semantic
+
+    seen = {}
+
+    class Client:
+        def __init__(self):
+            self.n = 0
+
+        async def generate(self, system, user, repair_feedback=None, temperature=None):
+            self.n += 1
+            seen["feedback"] = repair_feedback
+            return json.dumps({"subtitle": "x" * 38 if self.n == 1 else "short"})
+
+    def parse_validate(d):
+        return d, semantic.check_char_limit("content.subtitle", d.get("subtitle", ""), 30)
+
+    value, _ = asyncio.run(run_agent(Client(), "agent1", "sys", "user", None, 3, parse_validate))
+    assert value is not None                              # recovered on attempt 2
+    assert "content.subtitle" in seen["feedback"]         # field named
+    assert "38 chars > 30 char limit" in seen["feedback"]  # reason preserved
+
+
+def test_manufacture_stage_converts_nvidia_error_to_halt():
+    """A hard LLM failure escapes run_manufacture as NvidiaError; manufacture_stage
+    must convert it to PipelineHalt('manufacture', ...) so both entrypoints exit
+    EXIT_MANUFACTURE with a message instead of crashing with a traceback."""
+    from asc_pipeline.generation.llm.nvidia_client import NvidiaError
+    from asc_pipeline.halt import PipelineHalt
+    from asc_pipeline.input_validator import validate_input
+    from asc_pipeline.orchestrator import manufacture_stage
+
+    class BoomClient:
+        async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
+            raise NvidiaError("NVIDIA 500: Failed to generate completions")
+
+    pi = validate_input({
+        "app": {"bundle_id": "com.acme.photo", "sku": "ACME01",
+                "primary_category": "PHOTO_AND_VIDEO", "version_string": "1.0.0",
+                "copyright": "2026 Acme Inc.", "primary_locale": "en-US"},
+        "concept": {"pitch": "fast photo editor"},
+        "legal": {"uses_non_exempt_encryption": False,
+                  "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+                  "dsa_trader_status_confirmed": True},
+    })
+
+    async def run():
+        try:
+            await manufacture_stage(BoomClient(), pi, max_attempts=3)
+            assert False, "expected PipelineHalt"
+        except PipelineHalt as e:
+            assert e.stage == "manufacture"
+            assert "LLM call failed" in e.reasons[0]
+
+    asyncio.run(run())
+
+
 def _agent(system_prompt):
     if system_prompt.startswith("You generate App Store"):
         return "content"
@@ -34,7 +95,13 @@ class GoodClient:
     async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
         a = _agent(system_prompt)
         if a == "content":
-            return json.dumps(CONTENT)
+            content = dict(CONTENT)
+            # Honor the changelog contract: when the prompt supplies changes,
+            # whatsNew is required, so a valid fake must fill it (a first release
+            # with no changelog leaves it empty, as CONTENT does).
+            if "Changes in this version" in user_prompt:
+                content["whatsNew"] = "- updated the app"
+            return json.dumps(content)
         if a == "privacy":
             return json.dumps({"dataTypes": []})
         # The Field Normalizer is deterministic code — reaching the model here

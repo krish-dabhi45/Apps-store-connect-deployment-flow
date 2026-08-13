@@ -337,6 +337,31 @@ def import_console_document(doc: dict) -> tuple[PipelineInput, list[Coverage]]:
                f"legal.uses_non_exempt_encryption = {non_exempt} "
                "(uses_encryption AND NOT exempt)")
 
+    # ---- version What's New (changelog -> whatsNew) -----------------------
+    whats_new = take("version_level_info", "What's New")
+    changelog: list[str] = []
+    if isinstance(whats_new, list):
+        changelog = [str(x).strip() for x in whats_new if str(x).strip()]
+    elif isinstance(whats_new, str) and whats_new.strip():
+        changelog = [ln.strip("-* ").strip() for ln in whats_new.splitlines() if ln.strip()]
+    if changelog:
+        mapped("version_level_info", "What's New",
+               "concept.changelog — Agent-1 writes whatsNew from exactly these items")
+
+    # ---- in-app purchases (monetization -> description disclosure) --------
+    iap = take("pricing_and_availability", "In-App Purchases") or {}
+    monetization = {"subscription_plans": [], "one_time_purchases": [],
+                    "terms_url": "", "privacy_url": ""}
+    if isinstance(iap, dict) and iap:
+        monetization = {
+            "subscription_plans": list(iap.get("subscriptions", []) or []),
+            "one_time_purchases": list(iap.get("one_time", []) or []),
+            "terms_url": str(iap.get("terms_url", "") or ""),
+            "privacy_url": str(iap.get("privacy_url", "") or ""),
+        }
+        mapped("pricing_and_availability", "In-App Purchases",
+               "monetization — an exact subscription disclosure is appended to the description")
+
     # ---- app_store_description --------------------------------------------
     description = require("app_store_description", "Description",
                           take("app_store_description", "Description"), "concept.pitch")
@@ -361,7 +386,7 @@ def import_console_document(doc: dict) -> tuple[PipelineInput, list[Coverage]]:
             "primary_locale": locale, "platform": "IOS",
             "name": app_name or "", "user_access": user_access,
         },
-        "concept": {"pitch": description},
+        "concept": {"pitch": description, "changelog": changelog},
         "legal": {
             "uses_non_exempt_encryption": non_exempt,
             "content_rights_declaration": content_rights,
@@ -383,6 +408,7 @@ def import_console_document(doc: dict) -> tuple[PipelineInput, list[Coverage]]:
         },
         "availability": {"all_territories": all_territories, "territories": []},
         "price": price,
+        "monetization": monetization,
     }
     return validate_input(pipeline_input), report
 

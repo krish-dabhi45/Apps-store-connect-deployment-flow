@@ -23,6 +23,12 @@ from .pool import CircuitOpen, KeyPool
 
 log = logging.getLogger(__name__)
 
+# NVIDIA-side failures that are transient by nature: retry with backoff rather
+# than failing the whole manufacture on one server hiccup. Mirrors AscClient's
+# SERVER_ERROR_STATUSES — a 500/502/503/504 from the NIM endpoint is an upstream
+# outage, not a bad request, and a non-429 4xx is still raised immediately.
+SERVER_ERROR_STATUSES = frozenset({500, 502, 503, 504})
+
 
 class NvidiaError(RuntimeError):
     pass
@@ -109,6 +115,17 @@ class NvidiaClient:
                                         attempt, self._max_retries, time.monotonic() - start)
                             lease.rate_limited(float(retry_after) if retry_after else None)
                             last_exc = NvidiaError("429 rate limited")
+                            continue
+                        if r.status_code in SERVER_ERROR_STATUSES:
+                            body_text = (await r.aread())[:200]
+                            lease.ok()  # server-side hiccup, not the key's fault
+                            log.warning("nvidia %d server error, attempt %d/%d (%.1fs)",
+                                        r.status_code, attempt, self._max_retries,
+                                        time.monotonic() - start)
+                            last_exc = NvidiaError(f"NVIDIA {r.status_code}: {body_text}")
+                            if attempt < self._max_retries:
+                                await self._sleep(backoff)
+                                backoff = min(backoff * 2, self._retry_backoff_cap)
                             continue
                         if r.status_code >= 400:
                             body_text = (await r.aread())[:200]

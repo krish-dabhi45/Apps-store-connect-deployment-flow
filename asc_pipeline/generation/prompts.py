@@ -23,14 +23,21 @@ Every term below must be supported by the input pitch, features, or audience. Di
 - subtitle: spend the 30 chars on high-intent, searchable terms that say WHO the app is for or WHAT concrete outcome it delivers (audience, use case, or benefit). Do not restate the name. Prefer concrete nouns a user would actually search ("offline pdf scanner") over vague adjectives ("powerful smart tool").
 - keywords: distinct terms a real user would type. Use singular base forms — Apple stems plurals, so never include both a word and its plural. Do not repeat any word already in name or subtitle; Apple already indexes those, so repeating wastes the byte budget. Include synonyms and alternate phrasings the input supports.
 - description: front-load the first sentence with the primary value and the main searchable term(s) — Apple weights early text and users see it before tapping "more". Keep the rest plain, factual, and feature-driven.
+- promotionalText: the one field changeable WITHOUT a new build or review cycle, shown above the description. Lead with the single strongest concrete benefit from the input.
+
+DESCRIPTION STRUCTURE (write it in this shape)
+1. Opening paragraph, 2-3 sentences: what the app does, who it is for, and the concrete problem it solves. The first sentence must work standalone — it is all most users read.
+2. A "FEATURES" line followed by one "- " bullet per capability, each naming a real feature from the input in plain words. One capability per bullet; no bullet may claim anything the input does not state.
+3. A short closing line on who benefits or when to use it.
+Do not include headings other than FEATURES. Do not write a subscription, pricing, or purchase-terms section — if the app sells in-app purchases, an exact disclosure block is appended automatically after your text.
 
 FIELD LIMITS (Apple server-enforced hard caps)
 - name: string, max 30 characters. Required. Must read as a name, not a keyword list.
 - subtitle: string, max 30 characters. Required. Add new searchable info (audience, use case, outcome) per the ASO rules; do not restate the name.
-- description: string, max 4000 characters. Required. Plain-text features/functionality; first sentence front-loads the primary value + main search term.
+- description: string, max 4000 characters. Required. Plain text, structured as above; first sentence front-loads the primary value + main search term.
 - keywords: string, max 100 BYTES. Required. Comma-separated, no spaces, each term >2 chars, singular base forms, no app/company names, no words already in name/subtitle.
-- promotionalText: string, max 170 characters. Optional. Empty if input gives nothing time-sensitive.
-- whatsNew: string, max 4000 characters. Required only for updates (input has a changelog); empty for first release.
+- promotionalText: string, max 170 characters. REQUIRED — never leave it empty. One or two sentences on the strongest benefit, grounded in the input. No pricing claims, no "download now" filler.
+- whatsNew: string, max 4000 characters. Required whenever the input supplies a changelog: write one "- " bullet per supplied change, in plain user-facing language, and add nothing that is not listed. Empty ONLY for a first release with no changelog.
 - reviewNotes: string, max 4000 characters. Private notes to Apple's reviewer. Not user-facing.
 
 AGE RATING (object "ageRating")
@@ -42,7 +49,9 @@ Note: medicalOrTreatmentInformation is an ENUM key; healthOrWellnessTopics is a 
 BEFORE OUTPUT, VERIFY
 - name <=30 chars, subtitle <=30 chars.
 - keywords <=100 bytes, comma-separated no spaces, no name/company duplication.
-- promotionalText <=170; description/whatsNew/reviewNotes <=4000.
+- promotionalText is NON-EMPTY and <=170; description/whatsNew/reviewNotes <=4000.
+- description has an opening paragraph, a FEATURES bullet list, and no purchase/pricing section.
+- whatsNew is non-empty (one bullet per supplied change) if a changelog was given, else empty.
 - Every ageRating content key holds one allowed string; every boolean key holds a real boolean.
 - Output parses as JSON with no trailing text.
 

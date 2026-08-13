@@ -22,7 +22,7 @@ from .execution.phase_runner import run as run_phases
 from .execution.plan import to_deploy_plan
 from .execution.poller import poll_until_ready
 from .generation.graph import LLMClient, run_manufacture
-from .generation.llm.nvidia_client import NvidiaClient
+from .generation.llm.nvidia_client import NvidiaClient, NvidiaError
 from .generation.llm.pool import KeyPool
 from .halt import PipelineHalt
 from .input_validator import to_concept
@@ -80,8 +80,15 @@ async def manufacture_stage(client: LLMClient, pi: PipelineInput, max_attempts: 
     # Copyright formatting lives in generation/field_normalizer.py, inside the graph —
     # doing it here as well meant the same field was built twice, two ways.
     concept = to_concept(pi)
-    out = await run_manufacture(client, concept, max_attempts=max_attempts,
-                                privacy_temperature=privacy_temperature)
+    try:
+        out = await run_manufacture(client, concept, max_attempts=max_attempts,
+                                    privacy_temperature=privacy_temperature)
+    except NvidiaError as e:
+        # A hard LLM failure (5xx exhausted, key pool exhausted, malformed stream)
+        # escapes the graph as NvidiaError. Convert it to the same human-gated
+        # manufacture halt as a validation failure, so both entrypoints exit
+        # EXIT_MANUFACTURE with a message instead of an unhandled traceback.
+        raise PipelineHalt("manufacture", [f"LLM call failed: {e}"]) from e
     if out["submission"] is None:
         raise PipelineHalt("manufacture", [f"{f.field}: {f.message}" for f in out["findings"]])
     return out["submission"]

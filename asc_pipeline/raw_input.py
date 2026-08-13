@@ -23,7 +23,11 @@ _ALPHA3 = re.compile(r"^[A-Z]{3}$")
 class AppIdentity(BaseModel):
     model_config = ConfigDict(extra="forbid")
     bundle_id: str                      # passthrough, never modified
-    sku: str                            # passthrough, never modified
+    # SKU is account-unique, immutable once the app exists, and never shown to
+    # customers, so reusing the bundle id is a valid and common convention. Leave
+    # it out and it defaults to bundle_id; set it explicitly to use a different
+    # scheme. Either way it is passthrough — never modified downstream.
+    sku: str = ""
     # Passthrough, not Agent-1-generated, despite the architecture diagram
     # listing "Primary/Secondary Category" under Agent-1: category placement
     # has real business/legal consequences (wrong category = rejection or
@@ -52,6 +56,12 @@ class AppIdentity(BaseModel):
     # creation. Present so the input file can carry the business decision.
     user_access: Literal["FULL", "LIMITED"] | None = None
 
+    @model_validator(mode="after")
+    def _sku_defaults_to_bundle_id(self) -> "AppIdentity":
+        if not self.sku:
+            self.sku = self.bundle_id
+        return self
+
 
 class ConceptSeed(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -59,6 +69,12 @@ class ConceptSeed(BaseModel):
     features: list[str] = Field(default_factory=list)
     audience: str = ""
     tone: str = "clear, friendly"
+    # What changed in THIS version, as plain facts ("added dark mode", "fixed
+    # crash on export"). Apple requires a What's New entry on every version after
+    # the first, and it must describe real changes — so it is sourced here, never
+    # invented. Empty means a first release, which is the only case where an empty
+    # whatsNew is correct.
+    changelog: list[str] = Field(default_factory=list)
 
 
 class LegalDeclarations(BaseModel):
@@ -166,6 +182,41 @@ class PriceInput(BaseModel):
     currency: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
 
 
+class Monetization(BaseModel):
+    """In-app purchases and subscriptions sold INSIDE the app.
+
+    Distinct from `price`, which is the app's own download price. This block
+    drives the subscription disclosure appended to the description: Apple requires
+    auto-renewable subscriptions to state price/period, renewal terms, and links
+    to functional Terms and Privacy URLs (App Store Review Guideline 3.1.2), and
+    it rejects metadata describing purchases the app does not actually offer
+    (Guideline 2.3.1). So the block is emitted ONLY from what is declared here —
+    never generated, never assumed.
+
+    Leave it out entirely for an app with no in-app purchases and no disclosure
+    is added.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    # Auto-renewing subscription periods actually offered, e.g. ["Weekly", "Yearly"].
+    subscription_plans: list[str] = Field(default_factory=list)
+    # Non-renewing / consumable purchases, e.g. ["credit packs"].
+    one_time_purchases: list[str] = Field(default_factory=list)
+    # Required by Apple whenever auto-renewable subscriptions exist. Hard-blocked
+    # in the input validator rather than defaulted — a placeholder or missing URL
+    # here is a guaranteed rejection.
+    terms_url: str = ""
+    privacy_url: str = ""
+
+    @property
+    def has_subscriptions(self) -> bool:
+        return bool(self.subscription_plans)
+
+    @property
+    def has_purchases(self) -> bool:
+        return bool(self.subscription_plans or self.one_time_purchases)
+
+
 class ReviewInfo(BaseModel):
     model_config = ConfigDict(extra="forbid")
     contact_first_name: str = ""
@@ -191,3 +242,6 @@ class PipelineInput(BaseModel):
     release: ReleaseInput = Field(default_factory=ReleaseInput)
     availability: AvailabilityInput = Field(default_factory=AvailabilityInput)
     price: PriceInput | None = None
+    # In-app purchases sold inside the app. Omit for an app that sells nothing
+    # in-app; no subscription disclosure is then added to the description.
+    monetization: Monetization = Field(default_factory=Monetization)

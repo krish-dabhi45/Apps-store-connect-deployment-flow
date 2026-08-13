@@ -22,8 +22,8 @@ from .config import Config, load_config
 from .execution.auth.session import SessionAuth
 from .execution.handlers import build_handlers
 from .execution.jobs import JobStore
-from .halt import InputBlocked
-from .input_validator import load_and_validate
+from .console_importer import load_input
+from .halt import ConsoleImportError, InputBlocked
 from .orchestrator import (
     PipelineHalt,
     build_asc_client,
@@ -44,10 +44,14 @@ EXIT_OK, EXIT_INPUT, EXIT_MANUFACTURE, EXIT_DEPLOY, EXIT_ERROR = 0, 2, 3, 4, 5
 
 async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
     try:
-        pi = load_and_validate(input_path)
+        pi, _coverage = load_input(input_path)
     except InputBlocked as e:
         for f in e.findings:
             log.error("INPUT BLOCKED %s: %s", f.field, f.message)
+        return EXIT_INPUT
+    except ConsoleImportError as e:
+        for p in e.problems:
+            log.error("CONSOLE IMPORT BLOCKED: %s", p)
         return EXIT_INPUT
 
     llm = build_llm_client(cfg)
@@ -138,10 +142,14 @@ async def _submit(cfg: Config, job_id: str, wait: bool) -> int:
 
 def _validate_input(input_path: str) -> int:
     try:
-        pi = load_and_validate(input_path)
+        pi, _coverage = load_input(input_path)
     except InputBlocked as e:
         for f in e.findings:
             print(f"BLOCKED {f.field}: {f.message}")
+        return EXIT_INPUT
+    except ConsoleImportError as e:
+        for p in e.problems:
+            print(f"BLOCKED {p}")
         return EXIT_INPUT
     print(f"OK: input valid for {pi.app.bundle_id} v{pi.app.version_string} ({len(pi.concept.features)} features)")
     return EXIT_OK

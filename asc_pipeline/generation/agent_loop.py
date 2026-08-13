@@ -35,12 +35,17 @@ async def run_agent(client: LLMClient, name: str, system: str, user: str, temper
             data = parse_json(raw)
         except YamlParseError as e:
             feedback = f"output was not valid JSON: {e}. Return only the JSON object, no fences."
-            log.warning("%s attempt %d/%d: invalid JSON, will repair", name, attempt, max_attempts)
+            log.warning("%s attempt %d/%d: invalid JSON, will repair: %s",
+                        name, attempt, max_attempts, e)
             continue
         value, findings = parse_validate(data)
         if not findings:
             log.info("%s attempt %d/%d: ok", name, attempt, max_attempts)
             return value, None
-        feedback = "; ".join(f.message for f in findings)
+        # Name the field in the feedback. Several fields share the same limit
+        # (name and subtitle are both 30 chars), so a bare "38 chars > 30 char
+        # limit" leaves the model guessing which one to fix — and each wrong
+        # guess costs a full regeneration.
+        feedback = "; ".join(f"{f.field}: {f.message}" for f in findings)
         log.warning("%s attempt %d/%d: validation failed: %s", name, attempt, max_attempts, feedback)
     return None, feedback
