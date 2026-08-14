@@ -178,6 +178,21 @@ def test_console_import_error_surfaces_through_load_input():
         tmp.unlink()
 
 
+def test_whats_new_matches_typographic_apostrophe():
+    """App Store Connect renders the label with a curly apostrophe ("What's New",
+    U+2019); a document copied from the console carries that form. The importer
+    must still pull it into concept.changelog — matching only the straight-quote
+    label silently emptied whatsNew and shipped every update as a first release.
+    """
+    changes = ["added dark mode", "fixed a crash on export"]
+    for apostrophe in ("'", "’"):  # straight, then typographic
+        doc = json.loads(CONSOLE_PATH.read_text())
+        doc["version_level_info"]["fields"].append(
+            {"field": f"What{apostrophe}s New", "example_value": changes})
+        pi, _report = import_console_document(doc)
+        assert pi.concept.changelog == changes, f"apostrophe {apostrophe!r} not matched"
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

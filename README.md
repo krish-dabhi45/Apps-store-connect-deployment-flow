@@ -81,7 +81,8 @@ is enough. LangGraph is used only for the manufacture agent graph.
 | [asc_pipeline/execution/app_provision.py](asc_pipeline/execution/app_provision.py) | `ensure_app` — REST find → register bundle ID + Iris create → REST read-back; idempotent; runs concurrently with manufacture | done, tested (offline) |
 | [asc_pipeline/execution/poller.py](asc_pipeline/execution/poller.py) | appVersionState poller | done |
 | [asc_pipeline/orchestrator.py](asc_pipeline/orchestrator.py) + [asc_pipeline/__main__.py](asc_pipeline/__main__.py) | stages + `python -m asc_pipeline` CLI | done |
-| [asc_pipeline/execution/auth/session.py](asc_pipeline/execution/auth/session.py) | hashcash port (done); full Iris SRP-6a/2FA login | **partial** |
+| [asc_pipeline/execution/auth/session.py](asc_pipeline/execution/auth/session.py) | hashcash port (done); storageState reader → `Cookie:` header; full Iris SRP-6a/2FA login | **partial** |
+| [asc_pipeline/execution/auth/chrome_session.py](asc_pipeline/execution/auth/chrome_session.py) | macOS: read + AES-decrypt the ASC session from your open Chrome's cookie store (Keychain key, 0600-cached), `itctx` 8h-expiry check, atomic storageState write — the primary session-capture path | done, tested (live Chrome 151) |
 | multi-worker claim/lease + shared rate limiter | needed before adding workers | **pending** |
 
 ## Ground truth

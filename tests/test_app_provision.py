@@ -29,9 +29,17 @@ def test_body_builder_matches_iris_contract():
         name="Acme Scan", bundle_id="com.acme.scan", sku="ACME-SCAN-1",
         primary_locale="en-US", platforms=["IOS"], version_string="1.0")
     attrs = doc["data"]["attributes"]
-    # bundleId is a STRING attribute here (not a relationship linkage).
+    # bundleId is a STRING attribute here (not a relationship linkage). companyName
+    # is OMITTED when absent — Apple's Iris backend 500s on an explicit null, so a
+    # None company_name must drop the key entirely, not send it as null.
     assert attrs == {"sku": "ACME-SCAN-1", "primaryLocale": "en-US",
-                     "bundleId": "com.acme.scan", "companyName": None}
+                     "bundleId": "com.acme.scan"}
+    # When a company name IS supplied, it is included.
+    with_co = build_app_create_document(
+        name="Acme Scan", bundle_id="com.acme.scan", sku="ACME-SCAN-1",
+        primary_locale="en-US", platforms=["IOS"], version_string="1.0",
+        company_name="Acme Inc.")["data"]["attributes"]
+    assert with_co["companyName"] == "Acme Inc."
     rels = doc["data"]["relationships"]
     assert rels["appInfos"]["data"] == [{"type": "appInfos", "id": "${new-appInfo-id}"}]
     assert rels["appStoreVersions"]["data"] == [

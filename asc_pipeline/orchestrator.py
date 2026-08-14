@@ -8,8 +8,11 @@ Flow:  input.json -> validate -> manufacture -> shape -> deploy phases
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sys
 import uuid
+from pathlib import Path
 
 from .config import Config
 from .execution.app_provision import ensure_app
@@ -55,10 +58,37 @@ def build_asc_client(cfg: Config) -> AscClient:
                      server_error_delay=cfg.asc_server_error_delay)
 
 
+def session_freshness(session: SessionAuth) -> tuple[bool, str | None]:
+    """Is the persisted session actually usable? (fresh, reason_if_not).
+
+    cookie_header() only checks that apple.com cookies exist; it cannot tell a
+    live session from one whose 8-hour ASC window has lapsed. We reuse
+    chrome_session.session_status (the itctx-expiry check) so a stale file is
+    rejected here instead of blowing up later as a 401 from iris.create_app.
+    """
+    from .execution.auth import chrome_session
+
+    try:
+        path = session.ensure_authenticated()          # raises if no file
+    except SessionAuthUnavailable as e:
+        return False, str(e)
+    try:
+        cookies = json.loads(Path(path).read_text()).get("cookies", [])
+    except (OSError, ValueError) as e:
+        return False, f"unreadable session file: {e}"
+    return chrome_session.session_status(cookies)
+
+
 def build_iris_client(session: SessionAuth) -> IrisClient | None:
     """An Iris client bound to the persisted session's cookies, or None when no
-    session is configured — in which case a missing app halts for a human instead
-    of being created. Reuses the same storageState as the privacy phase."""
+    usable session exists — in which case a missing app halts for a human instead
+    of being created. Reuses the same storageState as the privacy phase.
+
+    Returns None for a stale/expired session too (not just a missing one), so the
+    caller re-captures rather than sending doomed requests to Iris."""
+    fresh, _ = session_freshness(session)
+    if not fresh:
+        return None
     try:
         return IrisClient(session.cookie_header())
     except SessionAuthUnavailable:
@@ -70,55 +100,99 @@ async def resolve_iris_for_run(cfg: Config, asc: AscClient, pi: PipelineInput) -
     separate command.
 
     An existing app is reused with no session, so this only acts when the app must
-    actually be created (its bundle id has no app record yet). Apple's login is
-    behind 2FA and cannot be minted headless, so the one unavoidable human touch
-    is signing in. The primary path opens a dedicated-profile Chrome and captures
-    the resulting cookies over CDP once you finish login+2FA; that session lives
-    in a persistent profile, so later runs reuse it until Apple actually expires
-    it — no browser ever authenticates on its own (nothing for Apple to flag).
-    Falls back to pasting a Cookie header when capture is disabled or fails.
+    actually be created (its bundle id has no app record yet). Resolution order:
 
-    Returns the client, or None (a valid session on disk is handled by the caller;
-    a declined/failed capture returns None so ensure_app halts with a clear message).
+      1. a still-valid session already saved on disk → use it;
+      2. else refresh silently from the dedicated Chrome profile's ~30-day Apple
+         device trust (no human, no 2FA) — this is the normal steady state;
+      3. else (never logged in, or trust lapsed after ~30 days) open the dedicated
+         profile for ONE interactive 2FA login that re-establishes the trust;
+      4. else paste a Cookie header (headless box / non-macOS / capture disabled).
+
+    So the human signs in about once a month, not every ~8 hours. Returns the
+    client, or None (a valid session on disk is handled by the caller; a
+    declined/failed capture returns None so ensure_app halts with a clear message).
     """
     # One path for both read and write, so a session captured once is reused
     # automatically by later runs — no .env setup and no separate command.
     path = cfg.apple_session_state_path or "secrets/asc_iris_session.json"
-    iris = build_iris_client(SessionAuth(cfg.apple_id, path))
-    if iris is not None:
-        return iris                            # a valid session already on disk
+    session = SessionAuth(cfg.apple_id, path)
+    fresh, reason = session_freshness(session)
+    if fresh:
+        return build_iris_client(session)      # a live session already on disk
+    if Path(path).is_file():
+        # A file exists but is stale/expired — say so, then re-capture below.
+        print(f"saved App Store Connect session is not usable ({reason}); "
+              f"re-capturing", file=sys.stderr)
     if await asc.find_app_id(pi.app.bundle_id) is not None:
         return None                            # app exists → reused, no session needed
 
     if cfg.apple_session_capture:
-        iris = await _capture_session_via_chrome(cfg, pi, path)
+        # 30-day device-trust path FIRST: if the dedicated profile is still
+        # trusted, this re-mints a session with no human and no 2FA. Only when
+        # the trust has lapsed (~30 days) does it fall through to a login.
+        iris = await _refresh_trusted_session(cfg, path)
+        if iris is not None:
+            return iris
+        iris = await _login_trusted_profile(cfg, pi, path)
         if iris is not None:
             return iris
     return await _capture_session_via_paste(cfg, path)
 
 
-async def _capture_session_via_chrome(cfg: Config, pi: PipelineInput,
-                                      out: str) -> IrisClient | None:
-    """Open a dedicated-profile Chrome, wait for the human login, capture cookies
-    over CDP. Returns a client on success, None to let the caller fall back."""
-    from .execution.auth.capture_session import capture_session
+async def _refresh_trusted_session(cfg: Config, out: str) -> IrisClient | None:
+    """The 30-day trust path: silently re-mint a session from the persisted,
+    Apple-trusted dedicated Chrome profile — no human, no 2FA. Returns a client on
+    success, or None (never trusted yet, or trust lapsed) so the caller falls back
+    to an interactive login that re-establishes the trust."""
+    from .execution.auth import capture_session
+    from .execution.auth.session import SessionAuthUnavailable as _Unavail
+
+    if not Path(cfg.apple_debug_profile_dir).is_dir():
+        return None  # profile never created → no device trust to refresh from
+    print(
+        "refreshing the App Store Connect session from the trusted Chrome "
+        "profile (no login needed while Apple's ~30-day device trust holds)…",
+        file=sys.stderr)
+    try:
+        n = await capture_session.refresh_trusted_session(
+            out,
+            user_data_dir=cfg.apple_debug_profile_dir,
+            port=cfg.apple_debug_port,
+            refresh_timeout=cfg.apple_trust_refresh_timeout_seconds)
+    except _Unavail as e:
+        print(f"trusted refresh unavailable ({e})", file=sys.stderr)
+        return None
+    print(f"session refreshed from device trust ({n} cookies) → {out}", file=sys.stderr)
+    return build_iris_client(SessionAuth(cfg.apple_id, out))
+
+
+async def _login_trusted_profile(cfg: Config, pi: PipelineInput,
+                                 out: str) -> IrisClient | None:
+    """Interactive login IN THE DEDICATED PROFILE, which is what makes future runs
+    refreshable: signing in there and trusting the browser stores Apple's ~30-day
+    device trust in that profile, so `_refresh_trusted_session` can re-mint
+    sessions headlessly until it lapses. Returns a client on success, None to let
+    the caller fall back to paste."""
+    from .execution.auth import capture_session
     from .execution.auth.session import SessionAuthUnavailable as _Unavail
 
     print(
         f"\nApp {pi.app.bundle_id!r} has no record yet and will be CREATED, which "
         f"needs an App Store Connect session.\n"
-        f"A Chrome window is opening on a dedicated profile — sign in to "
-        f"appstoreconnect.apple.com and complete 2FA.\n"
-        f"Capture happens automatically once you're signed in "
-        f"(waiting up to {cfg.apple_login_timeout_seconds:.0f}s).",
+        f"A dedicated Chrome window will open — sign in to "
+        f"appstoreconnect.apple.com and CHECK \"Trust\" so this device is "
+        f"remembered for ~30 days (up to {cfg.apple_login_timeout_seconds:.0f}s). "
+        f"After this one login, future runs refresh with no prompt.",
         file=sys.stderr)
     try:
-        n = await capture_session(
-            out, user_data_dir=cfg.apple_debug_profile_dir,
+        n = await capture_session.capture_session(
+            out,
+            user_data_dir=cfg.apple_debug_profile_dir,
             port=cfg.apple_debug_port,
             login_timeout=cfg.apple_login_timeout_seconds)
     except _Unavail as e:
-        print(f"session capture unavailable ({e}); falling back to paste",
+        print(f"session login unavailable ({e}); falling back to paste",
               file=sys.stderr)
         return None
     print(f"session captured ({n} cookies) → {out}", file=sys.stderr)

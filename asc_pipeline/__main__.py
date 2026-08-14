@@ -82,18 +82,25 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
     # Manufacture (LLM-bound) and app provisioning (REST/Iris-bound) share no data
     # and run concurrently, so provisioning hides under LLM latency — for an app
     # that already exists it is a single overlapped GET, adding no wall-clock.
+    mf_task = asyncio.create_task(
+        manufacture_stage(llm, pi, cfg.llm_max_attempts,
+                          privacy_temperature=cfg.llm_temperature_privacy))
+    ea_task = asyncio.create_task(ensure_app_stage(asc, iris, pi))
     try:
-        submission, app_id = await asyncio.gather(
-            manufacture_stage(llm, pi, cfg.llm_max_attempts,
-                              privacy_temperature=cfg.llm_temperature_privacy),
-            ensure_app_stage(asc, iris, pi),
-        )
+        submission, app_id = await asyncio.gather(mf_task, ea_task)
     except PipelineHalt as e:
         for r in e.reasons:
             log.error("%s HALT: %s", e.stage.upper(), r)
         await asc.aclose()
         return EXIT_MANUFACTURE if e.stage == "manufacture" else EXIT_DEPLOY
     finally:
+        # If one stage failed, the other may still be mid-flight. Cancel and await
+        # it BEFORE closing the clients, otherwise aclose() yanks the socket out
+        # from under a running request — which surfaced as spurious "transport
+        # error" retries against an already-closed client.
+        for t in (mf_task, ea_task):
+            t.cancel()
+        await asyncio.gather(mf_task, ea_task, return_exceptions=True)
         await llm.aclose()
         if iris is not None:
             await iris.aclose()

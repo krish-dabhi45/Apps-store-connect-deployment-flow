@@ -141,14 +141,17 @@ class NvidiaClient:
             except httpx.TransportError as e:
                 # ReadTimeout, ConnectError, etc. — not the key's fault, so don't
                 # cool it; just retry. (The lease already released cleanly.)
+                # repr(e), not str(e): httpx transport errors (ReadError, etc.)
+                # frequently have an EMPTY str, which logged as a blank reason.
                 log.warning("nvidia transport error, attempt %d/%d (%.1fs): %s",
-                            attempt, self._max_retries, time.monotonic() - start, e)
+                            attempt, self._max_retries, time.monotonic() - start, repr(e))
                 last_exc = e
                 if attempt < self._max_retries:
                     await self._sleep(backoff)
                     backoff = min(backoff * 2, self._retry_backoff_cap)
                 continue
-        raise NvidiaError(f"exhausted {self._max_retries} attempts: {last_exc}") from last_exc
+        raise NvidiaError(
+            f"exhausted {self._max_retries} attempts: {last_exc!r}") from last_exc
 
     @staticmethod
     async def _collect_stream(r: httpx.Response) -> str:

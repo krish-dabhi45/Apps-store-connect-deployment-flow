@@ -117,6 +117,92 @@ def test_browser_ws_url_times_out_when_no_debug_port():
     asyncio.run(run())
 
 
+# ---- 30-day device-trust refresh -----------------------------------------
+
+def _serve_cookies(cookies):
+    """A fake CDP browser target that always answers Storage.getCookies with the
+    given cookie list (the state a relaunched profile would expose)."""
+    async def handler(ws):
+        async for raw in ws:
+            req = json.loads(raw)
+            if req["method"] == "Storage.getCookies":
+                await ws.send(json.dumps({"id": req["id"],
+                                          "result": {"cookies": cookies}}))
+            else:
+                await ws.send(json.dumps({"id": req["id"], "error": {
+                    "code": -32601, "message": f"{req['method']} wasn't found"}}))
+    return handler
+
+
+# A still-trusted profile re-mints these on reopening ASC: a live auth cookie
+# plus the ASC session cookie. myacinfo far-future so session_status is valid.
+_TRUSTED_COOKIES = [
+    {"name": "myacinfo", "value": "AUTH", "domain": ".apple.com", "path": "/",
+     "expires": 4102444800.0, "httpOnly": True, "secure": True},
+    {"name": "dqsid", "value": "S", "domain": "appstoreconnect.apple.com",
+     "path": "/", "expires": -1},
+]
+# Trust lapsed (~30 days): Apple serves the login form, so no myacinfo appears.
+_UNTRUSTED_COOKIES = [
+    {"name": "dslang", "value": "US-EN", "domain": ".apple.com", "path": "/",
+     "expires": -1},
+]
+
+
+def test_refresh_trusted_session_writes_readable_session_without_human():
+    """When the dedicated profile is still trusted, the refresh captures a valid
+    session with no login step and writes a file cookie_header() can read."""
+    async def run():
+        async with websockets.serve(_serve_cookies(_TRUSTED_COOKIES),
+                                    "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            ws = f"ws://127.0.0.1:{port}"
+
+            async def fake_ws(_port, **_kw):
+                return ws
+
+            orig, cs._browser_ws_url = cs._browser_ws_url, fake_ws
+            out = tempfile.mktemp(suffix=".json")
+            try:
+                n = await cs.refresh_trusted_session(
+                    out, user_data_dir="/unused", port=port,
+                    refresh_timeout=5.0, launch=False)
+            finally:
+                cs._browser_ws_url = orig
+            assert n == 2
+            hdr = SessionAuth(None, out).cookie_header()
+            assert "myacinfo=AUTH" in hdr and "dqsid=S" in hdr
+    asyncio.run(run())
+
+
+def test_refresh_trusted_session_raises_when_device_trust_lapsed():
+    """No valid session materializes (Apple showed a login form) → the refresh
+    times out with a message that names the lapsed device trust, so the caller
+    knows to fall back to an interactive login."""
+    async def run():
+        async with websockets.serve(_serve_cookies(_UNTRUSTED_COOKIES),
+                                    "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            ws = f"ws://127.0.0.1:{port}"
+
+            async def fake_ws(_port, **_kw):
+                return ws
+
+            orig, cs._browser_ws_url = cs._browser_ws_url, fake_ws
+            try:
+                try:
+                    await cs.refresh_trusted_session(
+                        tempfile.mktemp(suffix=".json"), user_data_dir="/unused",
+                        port=port, refresh_timeout=0.5, launch=False)
+                    assert False, "expected SessionAuthUnavailable"
+                except SessionAuthUnavailable as e:
+                    msg = str(e).lower()
+                    assert "device" in msg and "trust" in msg
+            finally:
+                cs._browser_ws_url = orig
+    asyncio.run(run())
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

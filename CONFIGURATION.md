@@ -101,16 +101,27 @@ wrong, and repeating it cannot help.
 
 ### Iris session auth (app creation + phase-3 privacy)
 
-The persisted session gates two things: creating a new app record
-(`POST /iris/v1/apps`) and pushing App Privacy Data Types (phase 3). Reusing an
-existing app and every REST operation (including bundle-ID registration) need no
-session. Without a session, app creation halts for a human and the privacy phase
-is skipped.
+The session gates two things: creating a new app record (`POST /iris/v1/apps`) and
+pushing App Privacy Data Types (phase 3). Reusing an existing app and every REST
+operation (including bundle-ID registration) need no session. Without a session,
+app creation halts for a human and the privacy phase is skipped.
+
+**You normally set none of these.** On macOS the run reads the session straight
+from your open Chrome ([chrome_session.py](asc_pipeline/execution/auth/chrome_session.py)):
+if you are signed in to appstoreconnect.apple.com it is captured silently; if not,
+you are prompted to log in. The captured session is written to
+`secrets/asc_iris_session.json` and reused until its `itctx` 8-hour window lapses,
+after which a stale session is detected and re-captured automatically. Decryption
+uses the one AES key from your login Keychain (`Chrome Safe Storage`), cached at
+`secrets/.chrome_safe_storage_key` (`0600`, gitignored) so the Keychain prompts at
+most once. The env vars below are for overrides only.
 
 | Var | Required | Default | Notes |
 |---|---|---|---|
 | `APPLE_ID` | no | — | Apple ID email for the Iris session. **Secret.** |
-| `APPLE_SESSION_STATE_PATH` | no (yes to CREATE an app or run phase 3) | — | Path to a persisted Playwright `storageState` JSON holding the authenticated session cookies (`myacinfo`, `dqsid`, …). The Iris client flattens the apple.com cookies from it into the `Cookie:` header. Keep under `secrets/`; gitignored. 2FA is interactive on first login; the session lasts ~8h. |
+| `APPLE_SESSION_STATE_PATH` | no | `secrets/asc_iris_session.json` | Path to the `storageState`-shaped JSON holding the authenticated cookies (`myacinfo`, `itctx`, `dqsid`, …). Written by the Chrome capture; the Iris client flattens the apple.com cookies from it into the `Cookie:` header. Set this to point the flow at a session file elsewhere (e.g. one pre-captured in CI). Keep under `secrets/`; gitignored. |
+| `APPLE_SESSION_CAPTURE` | no | `1` | `0`/`false` disables reading from Chrome (headless box with no display); the run then falls back to a pasted `Cookie:` header. |
+| `APPLE_TRUST_REFRESH_TIMEOUT_SECONDS` | no | `60` | Seconds to wait for the trusted dedicated Chrome profile to silently re-mint a session before concluding Apple's ~30-day device trust has lapsed and an interactive 2FA login is needed. A trusted profile refreshes in seconds; this is only the give-up bound. |
 
 ### Misc
 

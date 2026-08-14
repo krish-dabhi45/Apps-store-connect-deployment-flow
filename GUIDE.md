@@ -285,8 +285,10 @@ python run_pipeline.py --input examples/11-licensed-reference-no-collection.json
 in a single invocation. Use the phased commands above (`--dry-run`, then a plain
 run that stops at the submit gate) for testing; use `--full` when you actually
 want the app created and submitted in one shot. The only interruption `--full`
-can hit is the one-time inline Cookie prompt when an app must be created (below),
-which you can remove by setting `APPLE_SESSION_STATE_PATH` in `.env`.
+can hit is when an app must be created and no live session is found — the run
+reads your Chrome and, only if you are not signed in to App Store Connect there,
+asks you to log in (below). Already signed in, or a session captured within the
+last ~8h, and it runs uninterrupted.
 
 > ⚠️ Step 2 creates a **real app record** in your App Store Connect account and
 > pushes real metadata. Always run step 1 (`--dry-run`) first — it calls only the
@@ -320,28 +322,58 @@ python -m asc_pipeline import-console --input <console.json> --out input.json   
 ### App creation happens inside the E2E run — no separate step **[NOW]**
 
 If the input's `bundle_id` has no app record yet, the same `run_pipeline.py` /
-`run` command creates it as part of the flow. The one thing that cannot be
-automated is Apple's 2FA login, so the run asks for a session **inline** — only
-when an app actually needs creating — and never for an app that already exists or
-for `--dry-run`:
+`run` command creates it as part of the flow. Creation needs an App Store Connect
+session — the one thing that cannot be automated is Apple's 2FA login. The run
+gets the session by **reading the Chrome you already use**, only when an app
+actually needs creating, and never for an app that already exists or for
+`--dry-run`.
+
+**How the session is obtained (macOS):** the run reads Chrome's on-disk cookie
+store directly (`chrome_session.capture`), decrypting it with the one AES key
+from your login Keychain (`Chrome Safe Storage`). That key is cached at
+`secrets/.chrome_safe_storage_key` (mode `0600`, gitignored), so macOS prompts to
+release it **at most once** — ad-hoc-signed Python cannot be granted a durable
+"Always Allow", so the cache, not the OS, is what stops repeat prompts.
+
+- **Already signed in to appstoreconnect.apple.com in Chrome** → the session is
+  read silently, no prompt at all.
+- **Not signed in / session expired** → the run prints the instruction below and
+  polls your Chrome every 3s until you finish login+2FA, then continues:
 
 ```
 $ python run_pipeline.py --input examples/11-licensed-reference-no-collection.json
 
 App 'ds.kidsstory.com' has no record yet and will be CREATED, which needs an
 App Store Connect session.
-Apple's login is behind 2FA, so paste the Cookie header from a browser already
-signed in to appstoreconnect.apple.com:
-  DevTools → Network → any request to that host → Request Headers → Cookie
-Press Enter with no input to skip creation (existing apps are still reused).
-Cookie: _  ← paste it here, once
+Reading it from your Chrome — if you are not signed in to
+appstoreconnect.apple.com, you will be prompted to (up to 300s).
+
+  No valid App Store Connect session found in Chrome.
+  1. In your Chrome, open:  https://appstoreconnect.apple.com/login
+  2. Sign in and finish 2FA.
+  3. Leave the tab open — this will pick up the session automatically.
 ```
 
-The pasted session is saved to `secrets/asc_iris_session.json` (gitignored) and
-reused automatically for ~8h, so later runs — including for other new apps — do
-not prompt again. To skip the prompt entirely (e.g. CI), point
-`APPLE_SESSION_STATE_PATH` in `.env` at a saved session file. If you press Enter
-to skip, the run halts with a clear message and no app is created.
+The captured session is saved to `secrets/asc_iris_session.json` (gitignored) and
+reused automatically until the `itctx` cookie's 8-hour window lapses; later runs —
+including for other new apps — do not prompt again. A **stale** saved session is
+detected up front (the `itctx` expiry check in `session_freshness`) and silently
+re-captured, so you never send a doomed request to Iris and get a 401.
+
+You can pre-capture the session out of band with the standalone command (handy to
+do the one Keychain approval before an unattended run):
+
+```bash
+python -m asc_pipeline.execution.auth.chrome_session -o secrets/asc_iris_session.json
+python -m asc_pipeline.execution.auth.chrome_session --check   # report status only
+```
+
+**Non-macOS, or Chrome unreadable** → the run falls back to pasting a `Cookie:`
+header (DevTools → Network → any appstoreconnect.apple.com request → Request
+Headers → Cookie). Press Enter with no input to skip creation; the run halts with
+a clear message and no app is created (existing apps are still reused). To point
+the flow at a session file elsewhere (e.g. CI), set `APPLE_SESSION_STATE_PATH` in
+`.env`.
 
 Note: the Iris create payload is ported from a working client but not yet
 confirmed against a live Apple `201`, so the first real creation may surface a
@@ -364,12 +396,13 @@ What happens, in order:
 6. **Stop at the manual Submit gate** — `run` never auto-submits. It prints the `submit` command to run after you review in App Store Connect.
 
 Live prerequisites: a filled `.env` (issuer id + NVIDIA keys). The app record is
-created automatically when it does not exist — that needs a persisted Iris session
-(`APPLE_SESSION_STATE_PATH`) and a non-empty `app.name`; without a session,
-provisioning halts for a human instead of creating. An existing app for the
-input's `bundle_id` is simply reused (no session needed). The phase-3 privacy push
-runs only if `deploy.skip_session` is false; with `skip_session: true` (the
-default) it is skipped and the flow completes to the manual gate.
+created automatically when it does not exist — that needs an App Store Connect
+session (read from your Chrome, or `APPLE_SESSION_STATE_PATH`) and a non-empty
+`app.name`; without a session, provisioning halts for a human instead of creating.
+An existing app for the input's `bundle_id` is simply reused (no session needed).
+The phase-3 privacy push runs only if `deploy.skip_session` is false; with
+`skip_session: true` (the default) it is skipped and the flow completes to the
+manual gate.
 
 ---
 
@@ -377,7 +410,7 @@ default) it is skipped and the flow completes to the manual gate.
 
 | Gap | Effect | Where |
 |---|---|---|
-| Headless Iris SRP-6a / 2FA login **[PLANNED]** | App creation and phase-3 privacy both use a persisted Playwright `storageState` session; there is no headless SRP login yet, so the session must be established interactively. Without one, app creation halts for a human and the privacy phase is skipped. | [execution/auth/session.py](asc_pipeline/execution/auth/session.py) |
+| Headless Iris SRP-6a / 2FA login **[PLANNED]** | App creation and phase-3 privacy both use a persisted `storageState` session. There is no headless SRP login yet, so the login itself is interactive — but on macOS the session is then captured automatically from your open Chrome ([execution/auth/chrome_session.py](asc_pipeline/execution/auth/chrome_session.py)), no manual copy step. Without a session, app creation halts for a human and the privacy phase is skipped. | [execution/auth/session.py](asc_pipeline/execution/auth/session.py) |
 | Iris `POST /iris/v1/apps` not live-verified **[MOCK]** | The create body/headers are ported from a working client and unit-tested against a mock transport, but not yet confirmed against a real Apple `201`. | [execution/iris_client.py](asc_pipeline/execution/iris_client.py) |
 | `app.user_access` not applied | Recorded from input but not sent at creation (Apple's create call has no such field); needs a separate roles step to take effect. | [execution/app_provision.py](asc_pipeline/execution/app_provision.py) |
 | Multi-worker claim/lease **[PLANNED]** | Single worker only. Needs `SELECT … FOR UPDATE SKIP LOCKED` + `worker_id`/`locked_until` lease, plus a rate limiter shared across workers | [execution/jobs.py](asc_pipeline/execution/jobs.py) |

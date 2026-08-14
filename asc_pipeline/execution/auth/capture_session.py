@@ -42,6 +42,7 @@ from pathlib import Path
 import httpx
 import websockets
 
+from .chrome_session import session_status
 from .session import SessionAuthUnavailable
 
 # The presence of this HttpOnly auth cookie is how we know login+2FA completed;
@@ -194,6 +195,82 @@ async def capture_session(
         # long-lived session for the next run; only reap it if we launched it and
         # the caller asked (kept simple: we detach, Chrome stays up for reuse).
         _ = proc
+    state = _to_storage_state(apple)
+    p = Path(out_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(state, indent=2))
+    return len(state["cookies"])
+
+
+# ---- 30-day device-trust refresh (no human, no 2FA) -----------------------
+# The dedicated profile is the trust anchor. When a human logs in there ONCE and
+# trusts the browser, Apple stores an HSA-2 device-trust token in the profile
+# that is valid ~30 days. For that whole window the profile can re-mint a fresh
+# App Store Connect session ON ITS OWN — reopening ASC silently exchanges the
+# trust for a new short-lived `itctx` with no 2FA prompt. This is the difference
+# between "re-login every ~8h" (itctx lifetime) and "log in once per ~30 days"
+# (device-trust lifetime). We just relaunch the profile and read the refreshed
+# cookies; we never automate idmsa login, so the bot-detection surface is the
+# same nil as the interactive capture above.
+
+
+async def _await_trusted_refresh(port: int, *, refresh_timeout: float) -> list[dict]:
+    """Poll cookies from a relaunched trusted profile until Apple has re-minted a
+    VALID session, then return the apple.com cookies.
+
+    Unlike `_await_login`, this never waits on a human. It waits on
+    `session_status` — the itctx-freshness check — not on the mere presence of
+    `myacinfo`: a stale `myacinfo` left in the profile is exactly the state we
+    are refreshing away from, so presence alone would falsely report success. A
+    still-trusted profile goes valid within a few seconds. If nothing valid
+    appears within `refresh_timeout`, the ~30-day device trust has lapsed and an
+    interactive 2FA login is required — surfaced as SessionAuthUnavailable so the
+    caller falls back to that.
+    """
+    ws_url = await _browser_ws_url(port)
+    deadline = time.monotonic() + refresh_timeout
+    reason = "no cookies read yet"
+    while True:
+        apple = _apple_cookies(await _get_all_cookies(ws_url))
+        ok, reason = session_status(apple)
+        if ok:
+            return apple
+        if time.monotonic() >= deadline:
+            raise SessionAuthUnavailable(
+                f"trusted-profile refresh produced no valid session in "
+                f"{refresh_timeout:.0f}s ({reason}) — Apple's ~30-day device "
+                f"trust has lapsed; an interactive 2FA login is required")
+        await asyncio.sleep(1.5)
+
+
+async def refresh_trusted_session(
+    out_path: str | Path,
+    *,
+    user_data_dir: str | Path,
+    port: int = 9222,
+    refresh_timeout: float = 60.0,
+    launch: bool = True,
+) -> int:
+    """Silently refresh the ASC session from the Apple-trusted dedicated profile —
+    no human, no 2FA — and write it to `out_path`. Returns the cookie count.
+
+    Works for the ~30 days that Apple's device trust on the profile lasts. Raises
+    SessionAuthUnavailable if the profile is not (or is no longer) trusted, which
+    is the signal to fall back to an interactive login.
+
+    launch=False attaches to an already-running debug Chrome (tests, or when the
+    operator opened the profile themselves) instead of starting one.
+    """
+    proc = launch_debug_chrome(user_data_dir, port) if launch else None
+    try:
+        apple = await _await_trusted_refresh(port, refresh_timeout=refresh_timeout)
+    finally:
+        # We launched this Chrome only to trigger the refresh; the trust lives in
+        # the on-disk profile, not the process, so reaping it now is safe and
+        # avoids piling up a browser per refresh. (Interactive capture leaves its
+        # window open on purpose; this headless-style refresh does not need to.)
+        if proc is not None:
+            proc.terminate()
     state = _to_storage_state(apple)
     p = Path(out_path)
     p.parent.mkdir(parents=True, exist_ok=True)

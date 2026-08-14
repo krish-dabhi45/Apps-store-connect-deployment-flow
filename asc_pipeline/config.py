@@ -87,6 +87,11 @@ class Config(BaseModel):
     apple_debug_port: int = 9222
     # Seconds to wait for the human to finish login+2FA in the capture window.
     apple_login_timeout_seconds: float = 300.0
+    # Seconds to wait for the trusted dedicated profile to silently re-mint a
+    # session (no human, no 2FA) before concluding Apple's ~30-day device trust
+    # has lapsed and an interactive login is required. A trusted profile refreshes
+    # in a few seconds; this is only the give-up bound.
+    apple_trust_refresh_timeout_seconds: float = 60.0
     # Set false (APPLE_SESSION_CAPTURE=0) to skip auto-launch and only accept a
     # pasted Cookie header — e.g. on a headless box with no display.
     apple_session_capture: bool = True
@@ -182,6 +187,7 @@ def load_config(env_path: str | os.PathLike = ".env") -> Config:
         apple_debug_profile_dir=e.get("APPLE_DEBUG_PROFILE_DIR", "secrets/asc-chrome-profile"),
         apple_debug_port=int(e.get("APPLE_DEBUG_PORT", 9222)),
         apple_login_timeout_seconds=float(e.get("APPLE_LOGIN_TIMEOUT_SECONDS", 300.0)),
+        apple_trust_refresh_timeout_seconds=float(e.get("APPLE_TRUST_REFRESH_TIMEOUT_SECONDS", 60.0)),
         apple_session_capture=e.get("APPLE_SESSION_CAPTURE", "1") not in ("0", "false", "False"),
         log_level=e.get("LOG_LEVEL", "INFO"),
     )

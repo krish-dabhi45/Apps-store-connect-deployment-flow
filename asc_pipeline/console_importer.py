@@ -67,8 +67,22 @@ class Coverage:
     detail: str
 
 
+def _norm_label(label: str) -> str:
+    """Canonical form of a console field label for matching.
+
+    App Store Connect renders labels with a typographic apostrophe — "What's
+    New" is U+2019, not U+0027 — so a document copied or exported from the
+    console carries the curly form while our lookups are written with a straight
+    quote. Folding both apostrophe styles (plus case and whitespace) here is what
+    keeps `take("version_level_info", "What's New")` matching a real console
+    label instead of silently missing it and emptying whatsNew. Both the key
+    build and the lookup route through this, so they always agree.
+    """
+    return " ".join(str(label).replace("’", "'").split()).lower()
+
+
 def _flatten(doc: dict) -> dict[tuple[str, str], object]:
-    """{(section, field-label-lowercased): value}. Accepts sections that are a
+    """{(section, normalized-field-label): value}. Accepts sections that are a
     {"fields": [...]} list or a bare {"field": ..., "value": ...} object, and
     both "value" and "example_value" as the value key."""
     out: dict[tuple[str, str], object] = {}
@@ -79,7 +93,7 @@ def _flatten(doc: dict) -> dict[tuple[str, str], object]:
             ([body] if "field" in body else [])
         for f in entries:
             if isinstance(f, dict) and "field" in f:
-                out[(section, str(f["field"]).strip().lower())] = \
+                out[(section, _norm_label(f["field"]))] = \
                     f.get("value", f.get("example_value"))
     return out
 
@@ -96,7 +110,7 @@ def import_console_document(doc: dict) -> tuple[PipelineInput, list[Coverage]]:
     consumed: set[tuple[str, str]] = set()
 
     def take(section: str, label: str):
-        key = (section, label.lower())
+        key = (section, _norm_label(label))
         consumed.add(key)
         return fields.get(key)
 
