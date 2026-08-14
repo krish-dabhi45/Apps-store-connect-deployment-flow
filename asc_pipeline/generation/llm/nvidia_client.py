@@ -16,23 +16,16 @@ import asyncio
 import json
 import logging
 import time
-
 import httpx
 
 from .pool import CircuitOpen, KeyPool
 
 log = logging.getLogger(__name__)
 
-# NVIDIA-side failures that are transient by nature: retry with backoff rather
-# than failing the whole manufacture on one server hiccup. Mirrors AscClient's
-# SERVER_ERROR_STATUSES — a 500/502/503/504 from the NIM endpoint is an upstream
-# outage, not a bad request, and a non-429 4xx is still raised immediately.
 SERVER_ERROR_STATUSES = frozenset({500, 502, 503, 504})
-
 
 class NvidiaError(RuntimeError):
     pass
-
 
 class NvidiaClient:
     def __init__(
@@ -57,13 +50,8 @@ class NvidiaClient:
         self._retry_backoff = retry_backoff_seconds
         self._retry_backoff_cap = retry_backoff_cap_seconds
         self._sleep = sleep  # injectable so retry tests run without real waiting
-        # Accept either the API base (.../v1) or the full endpoint
-        # (.../v1/chat/completions) as base_url, so a stray /chat/completions in
-        # config doesn't produce a doubled path.
         base = base_url.rstrip("/")
         self._url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
-        # Long read timeout for reasoning models; short connect timeout so a dead
-        # endpoint fails fast rather than hanging on connect.
         timeout = httpx.Timeout(connect=15.0, read=request_timeout,
                                 write=request_timeout, pool=request_timeout)
         self._http = httpx.AsyncClient(transport=transport, timeout=timeout)
@@ -87,11 +75,6 @@ class NvidiaClient:
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": self._temperature if temperature is None else temperature,
-            # Non-streamed completions from reasoning models sit silent for the
-            # entire "thinking" phase — nothing is sent until the whole answer
-            # is buffered server-side, which routinely outlasts our read timeout
-            # even when the model itself finishes well within it. Streaming keeps
-            # the connection alive with incremental deltas instead.
             "stream": True,
         }
         if self._max_tokens is not None:
@@ -139,10 +122,18 @@ class NvidiaClient:
             except CircuitOpen as e:
                 raise NvidiaError(f"key pool exhausted: {e}") from e
             except httpx.TransportError as e:
-                # ReadTimeout, ConnectError, etc. — not the key's fault, so don't
-                # cool it; just retry. (The lease already released cleanly.)
+                # A transport error raised because WE are tearing down — the shared
+                # client was closed (aclose), or this task is being cancelled — is
+                # not a real NVIDIA failure. Abort quietly: no scary log, no retry
+                # against a dead client. This fires when a sibling stage halts while
+                # manufacture is still streaming; langgraph spawns its own subtasks,
+                # so cancelling the parent never reaches them — they only notice when
+                # the shared httpx client closes underneath (is_closed, cancelling==0).
+                task = asyncio.current_task()
+                if self._http.is_closed or (task is not None and task.cancelling() > 0):
+                    raise asyncio.CancelledError from e
                 # repr(e), not str(e): httpx transport errors (ReadError, etc.)
-                # frequently have an EMPTY str, which logged as a blank reason.
+                # frequently have an EMPTY str, which logs as a blank reason.
                 log.warning("nvidia transport error, attempt %d/%d (%.1fs): %s",
                             attempt, self._max_retries, time.monotonic() - start, repr(e))
                 last_exc = e

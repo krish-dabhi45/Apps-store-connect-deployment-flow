@@ -139,6 +139,31 @@ class AscClient:
             nxt = data.get("links", {}).get("next")
         return items, included
 
+    # ---- absence-tolerant reads -------------------------------------------
+    # A brand-new app has no manual price and no availability yet; Apple returns
+    # 404 (not an empty 200) when you read those "POST-supersede" sub-resources
+    # before the first write. That 404 means "not configured", not an error — so
+    # the read-before-write reconciles use these variants and treat it as empty,
+    # rather than halting the whole deploy phase.
+
+    async def _get_optional(self, path: str, params: dict | None = None) -> dict | None:
+        """GET → the JSON body, or None when Apple 404s (resource not yet created)."""
+        try:
+            return await self._request("GET", path, params=params)
+        except AscApiError as e:
+            if e.status == 404:
+                return None
+            raise
+
+    async def _get_all_optional(self, path: str, params: dict | None = None) -> tuple[list, list]:
+        """_get_all that treats a 404 as an empty collection."""
+        try:
+            return await self._get_all(path, params=params)
+        except AscApiError as e:
+            if e.status == 404:
+                return [], []
+            raise
+
     # ---- generic attribute read/write + reconcile -------------------------
 
     async def get_attributes(self, resource_type: str, resource_id: str) -> dict:
@@ -235,12 +260,19 @@ class AscClient:
                 return it["id"]
         return items[0]["id"]
 
-    async def age_rating_declaration_id(self, app_info_id: str) -> str | None:
-        """The AgeRatingDeclaration is related to the AppInfo (not the version).
-        Verified: AppInfo.ageRatingDeclaration relationship; PATCH via
-        /v1/ageRatingDeclarations/{id}."""
+    async def age_rating_declaration(self, app_info_id: str) -> tuple[str, dict] | None:
+        """(id, attributes) of the AppInfo's AgeRatingDeclaration, or None.
+
+        Read ONLY via this appInfo relationship: a direct GET
+        /v1/ageRatingDeclarations/{id} is FORBIDDEN (403 — Apple exposes the
+        resource through the relationship and PATCH, not a by-id GET). The
+        attributes ride along in this response, so reconcile takes them as
+        `current` and never attempts the forbidden by-id read."""
         data = await self._request("GET", f"/v1/appInfos/{app_info_id}/ageRatingDeclaration")
-        return data.get("data", {}).get("id")
+        d = data.get("data")
+        if not d:
+            return None
+        return d["id"], d.get("attributes", {})
 
     async def app_info_localizations(self, app_info_id: str) -> dict[str, tuple[str, dict]]:
         """locale -> (id, attributes). The attributes come free with this response
@@ -342,11 +374,11 @@ class AscClient:
         or None when the app has no schedule / no manual price there. Matched by
         the price point's own territory so a coincidentally-equal price in another
         territory can't be mistaken for this one."""
-        sched = await self._request("GET", f"/v1/apps/{app_id}/appPriceSchedule")
-        sid = sched.get("data", {}).get("id")
+        sched = await self._get_optional(f"/v1/apps/{app_id}/appPriceSchedule")
+        sid = (sched or {}).get("data", {}).get("id")
         if not sid:
-            return None
-        items, included = await self._get_all(
+            return None            # new app: no price schedule yet
+        items, included = await self._get_all_optional(
             f"/v1/appPriceSchedules/{sid}/manualPrices",
             params={"include": "appPricePoint",
                     "fields[appPricePoints]": "customerPrice,territory", "limit": 200},
@@ -398,9 +430,14 @@ class AscClient:
 
     async def current_availability(self, app_id: str) -> tuple[str | None, set[str], bool]:
         """(availability id or None, set of territory ids where available, the
-        availableInNewTerritories flag)."""
-        avail = await self._request("GET", f"/v1/apps/{app_id}/appAvailabilityV2")
-        data = avail.get("data")
+        availableInNewTerritories flag).
+
+        A brand-new app has no appAvailabilityV2 resource yet, and Apple signals
+        that with a 404 (not an empty 200). Treat the 404 as "availability unset"
+        — same result as an empty body — so the deploy CREATES availability rather
+        than halting the phase on it."""
+        avail = await self._get_optional(f"/v1/apps/{app_id}/appAvailabilityV2")
+        data = (avail or {}).get("data")
         if not data:
             return None, set(), False
         aid = data["id"]

@@ -56,9 +56,13 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
         async def age_rating() -> None:
             if not plan.get("age_rating"):
                 return
-            decl_id = await client.age_rating_declaration_id(app_info_id)
-            if decl_id:
-                await client.reconcile("ageRatingDeclarations", decl_id, plan["age_rating"])
+            decl = await client.age_rating_declaration(app_info_id)
+            if decl:
+                # Pass `current` from the relationship read — reconcile must NOT
+                # re-read via GET /v1/ageRatingDeclarations/{id}, which Apple 403s.
+                decl_id, current = decl
+                await client.reconcile("ageRatingDeclarations", decl_id,
+                                       plan["age_rating"], current=current)
 
         await asyncio.gather(
             age_rating(), *(one(loc, a) for loc, a in plan["app_info_localizations"].items()))

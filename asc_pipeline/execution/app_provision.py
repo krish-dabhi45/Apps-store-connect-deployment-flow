@@ -13,6 +13,8 @@ cleanly — the find guard returns the id and creation is skipped.
 
 from __future__ import annotations
 
+import asyncio
+
 from ..halt import PipelineHalt
 from .asc_client import AscClient
 from .iris_client import IrisApiError, IrisClient
@@ -22,6 +24,22 @@ from .iris_client import IrisApiError, IrisClient
 # tvOS/visionOS bundle ids register as UNIVERSAL.
 _BUNDLE_PLATFORM = {"IOS": "IOS", "MAC_OS": "MAC_OS", "TV_OS": "UNIVERSAL",
                     "VISION_OS": "UNIVERSAL"}
+
+
+async def _wait_for_app_id(
+    asc: AscClient, bundle_id: str, *, attempts: int, interval: float, sleep,
+) -> str | None:
+    """Poll the REST find-by-bundle until the just-created app propagates, or the
+    budget runs out. Apple's public REST API lags the Iris create by a few seconds
+    (sometimes longer), so a single immediate read-back almost always misses — we
+    wait instead of halting on the first miss."""
+    for i in range(attempts):
+        app_id = await asc.find_app_id(bundle_id)
+        if app_id:
+            return app_id
+        if i < attempts - 1:
+            await sleep(interval)
+    return None
 
 
 async def ensure_app(
@@ -34,6 +52,9 @@ async def ensure_app(
     primary_locale: str,
     platform: str,
     version_string: str,
+    readback_attempts: int = 20,
+    readback_interval: float = 3.0,
+    sleep=asyncio.sleep,
 ) -> str:
     """Return the app resource id, creating the record if it does not exist.
 
@@ -69,12 +90,24 @@ async def ensure_app(
             name=name, bundle_id=bundle_id, sku=sku, primary_locale=primary_locale,
             platforms=[platform], version_string=version_string)
     except IrisApiError as e:
-        raise PipelineHalt("provision", [str(e)]) from e
+        # Surface Apple's own `detail` — the JSON:API `code`/`title` are generic
+        # (DUPLICATE.DIFFERENT_ACCOUNT covers "app name already taken", "SKU in
+        # use", etc.), while `detail` names the actual cause and `source.pointer`
+        # the offending field. Don't guess which attribute it is — Apple says.
+        detail = e.detail()
+        raise PipelineHalt("provision", [
+            f"Apple rejected the app create for {bundle_id!r}: {detail}"
+            if detail else str(e)]) from e
 
     # Read back on the JWT REST client so downstream phases never depend on Iris.
-    app_id = await asc.find_app_id(bundle_id)
+    # Apple propagates the new app to the REST API a few seconds after the Iris
+    # create, so poll for it rather than halting on the first (near-certain) miss.
+    app_id = await _wait_for_app_id(
+        asc, bundle_id, attempts=readback_attempts, interval=readback_interval,
+        sleep=sleep)
     if not app_id:
         raise PipelineHalt("provision", [
-            f"created the app for {bundle_id!r} but it is not yet visible via the "
-            f"REST API — re-run to resume once Apple has propagated it"])
+            f"created the app for {bundle_id!r} but it did not become visible via "
+            f"the REST API within ~{readback_attempts * readback_interval:.0f}s — "
+            f"re-run to resume once Apple has propagated it"])
     return app_id

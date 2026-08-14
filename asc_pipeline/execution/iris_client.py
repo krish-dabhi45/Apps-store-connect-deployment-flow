@@ -35,6 +35,25 @@ class IrisApiError(RuntimeError):
     def __init__(self, status: int, body: str):
         super().__init__(f"iris API {status}: {body[:300]}")
         self.status = status
+        self.body = body          # full JSON:API error body, for extracting `detail`
+
+    def detail(self) -> str | None:
+        """Apple's human-readable `detail` for the first error, if present. The
+        JSON:API `code`/`title` are generic (e.g. DUPLICATE.DIFFERENT_ACCOUNT);
+        the `detail` is the specific cause ('The App Name you entered is already
+        being used.'), which is what a human actually needs."""
+        import json as _json
+        try:
+            errors = _json.loads(self.body).get("errors", [])
+            if errors:
+                d = errors[0].get("detail") or errors[0].get("title")
+                ptr = errors[0].get("source", {}).get("pointer")
+                if d and ptr:
+                    return f"{d} (field: {ptr})"
+                return d
+        except (ValueError, KeyError, AttributeError, TypeError):
+            pass
+        return None
 
 
 def build_app_create_document(
