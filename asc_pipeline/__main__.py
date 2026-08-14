@@ -27,10 +27,10 @@ from .halt import ConsoleImportError, InputBlocked
 from .orchestrator import (
     PipelineHalt,
     build_asc_client,
-    build_iris_client,
     build_llm_client,
     deploy_stage,
     ensure_app_stage,
+    resolve_iris_for_run,
     job_succeeded,
     manufacture_stage,
     shape_stage,
@@ -75,8 +75,10 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
     cfg.validate_runtime()
     store = JobStore(cfg.job_db_path)
     asc = build_asc_client(cfg)
-    session = SessionAuth(cfg.apple_id, cfg.apple_session_state_path)
-    iris = build_iris_client(session)
+    session = SessionAuth(cfg.apple_id, cfg.apple_session_state_path)  # for the deploy privacy phase
+    # In-flow session step: only asks for a session when the app must be created;
+    # an existing app is reused with none. Set APPLE_SESSION_STATE_PATH to skip it.
+    iris = await resolve_iris_for_run(cfg, asc, pi)
     # Manufacture (LLM-bound) and app provisioning (REST/Iris-bound) share no data
     # and run concurrently, so provisioning hides under LLM latency — for an app
     # that already exists it is a single overlapped GET, adding no wall-clock.

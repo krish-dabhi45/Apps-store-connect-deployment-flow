@@ -45,10 +45,14 @@ async def ensure_app(
         return app_id
 
     if iris is None:
+        # Reached only when the in-flow session step was skipped (Enter at the
+        # prompt) or stdin was non-interactive with no session on disk. The run
+        # itself asks for the session; there is no separate command to run.
         raise PipelineHalt("provision", [
-            f"no app exists for bundleId {bundle_id!r} and no Iris session is "
-            f"configured to create one — create it in App Store Connect, or set "
-            f"APPLE_SESSION_STATE_PATH to a persisted session, then re-run"])
+            f"no app exists for bundleId {bundle_id!r} and app creation was skipped "
+            f"(no App Store Connect session provided). Re-run and paste the Cookie "
+            f"header when prompted, or set APPLE_SESSION_STATE_PATH in .env to a "
+            f"saved session. An app that already exists is reused with no session."])
     if not name:
         raise PipelineHalt("provision", [
             f"app.name is required to create a new app record for {bundle_id!r} "

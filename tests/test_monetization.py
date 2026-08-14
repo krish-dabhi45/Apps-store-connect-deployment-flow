@@ -112,6 +112,32 @@ def test_disclosure_is_appended_during_validation_and_counted():
     assert len(out["description"]) <= 4000
 
 
+def test_description_budget_reserves_room_for_the_block():
+    """A long description must be held to (4000 - block), so model text + the
+    appended disclosure never blows Apple's 4000-char cap. The old code appended
+    first and checked against 4000, so a valid-length description failed on a
+    limit it could neither see nor fix."""
+    pi = _input(monetization={"subscription_plans": ["Weekly", "Yearly"],
+                              "one_time_purchases": ["credit packs"],
+                              "terms_url": "https://x/t", "privacy_url": "https://x/p"})
+    concept = to_concept(pi)
+    block_len = len(build_purchase_disclosure(pi.monetization)) + 2
+
+    # A description that fits under 4000 on its own but NOT once the block is added.
+    over = "w" * (4000 - block_len + 50)
+    _, findings = _validate_content(_good_content(description=over), concept)
+    msg = next((f.message for f in findings if f.field == "content.description"), "")
+    assert msg, "expected a description length finding"
+    assert str(4000 - block_len) in msg  # budget quoted is the reduced one, not 4000
+
+    # A description that fits the reduced budget passes and ships model+block <= 4000.
+    fits = "w" * (4000 - block_len - 10)
+    out, findings2 = _validate_content(_good_content(description=fits), concept)
+    assert not any(f.field == "content.description" for f in findings2)
+    assert out["description"].rstrip().endswith("Privacy: https://x/p")  # block is the tail
+    assert len(out["description"]) <= 4000
+
+
 def test_whatsnew_required_when_changelog_present():
     pi = _input(concept={"pitch": "x", "changelog": ["added dark mode"]})
     _, findings = _validate_content(_good_content(whatsNew=""), to_concept(pi))

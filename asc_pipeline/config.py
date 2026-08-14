@@ -81,6 +81,15 @@ class Config(BaseModel):
     # --- Phase-3 session auth (Iris) — used later ---
     apple_id: str | None = None
     apple_session_state_path: str | None = None
+    # Dedicated Chrome profile for CDP session capture. Must NOT be the user's
+    # default profile: Chrome 136+ ignores --remote-debugging-port there.
+    apple_debug_profile_dir: str = "secrets/asc-chrome-profile"
+    apple_debug_port: int = 9222
+    # Seconds to wait for the human to finish login+2FA in the capture window.
+    apple_login_timeout_seconds: float = 300.0
+    # Set false (APPLE_SESSION_CAPTURE=0) to skip auto-launch and only accept a
+    # pasted Cookie header — e.g. on a headless box with no display.
+    apple_session_capture: bool = True
 
     log_level: str = "INFO"
 
@@ -170,5 +179,9 @@ def load_config(env_path: str | os.PathLike = ".env") -> Config:
         poll_timeout_seconds=int(e.get("POLL_TIMEOUT_SECONDS", 3600)),
         apple_id=e.get("APPLE_ID"),
         apple_session_state_path=e.get("APPLE_SESSION_STATE_PATH"),
+        apple_debug_profile_dir=e.get("APPLE_DEBUG_PROFILE_DIR", "secrets/asc-chrome-profile"),
+        apple_debug_port=int(e.get("APPLE_DEBUG_PORT", 9222)),
+        apple_login_timeout_seconds=float(e.get("APPLE_LOGIN_TIMEOUT_SECONDS", 300.0)),
+        apple_session_capture=e.get("APPLE_SESSION_CAPTURE", "1") not in ("0", "false", "False"),
         log_level=e.get("LOG_LEVEL", "INFO"),
     )

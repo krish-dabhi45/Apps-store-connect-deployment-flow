@@ -38,7 +38,7 @@ from asc_pipeline.halt import ConsoleImportError, InputBlocked
 from asc_pipeline.orchestrator import (
     PipelineHalt,
     build_asc_client,
-    build_iris_client,
+    resolve_iris_for_run,
     build_llm_client,
     deploy_stage,
     ensure_app_stage,
@@ -110,8 +110,10 @@ async def run(args: argparse.Namespace) -> int:
     cfg.validate_runtime()
     store = JobStore(cfg.job_db_path)
     asc = build_asc_client(cfg)
-    session = SessionAuth(cfg.apple_id, cfg.apple_session_state_path)
-    iris = build_iris_client(session)
+    session = SessionAuth(cfg.apple_id, cfg.apple_session_state_path)  # for the deploy privacy phase
+    # In-flow session step: only asks for a session if this bundle id has no app
+    # record yet (i.e. it must be created). Existing apps are reused with none.
+    iris = await resolve_iris_for_run(cfg, asc, pi)
     try:
         submission, app_id = await asyncio.gather(
             manufacture_stage(llm, pi, cfg.llm_max_attempts,
@@ -177,7 +179,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--submit", action="store_true", help="also create the review submission after deploy")
     p.add_argument("--yes", action="store_true", help="skip the interactive submit confirmation")
     p.add_argument("--wait", action="store_true", help="poll appVersionState until READY_FOR_DISTRIBUTION")
+    p.add_argument("--full", action="store_true",
+                   help="the whole flow in one shot, no gate: create app + deploy + SUBMIT to "
+                        "App Review + poll to READY. Non-interactive (implies --submit --yes --wait).")
     args = p.parse_args(argv)
+    # --full is the single execution command: everything through submission, no
+    # manual gate and no confirmation prompt.
+    if args.full:
+        args.submit = args.yes = args.wait = True
     try:
         return asyncio.run(run(args))
     except FileNotFoundError as e:

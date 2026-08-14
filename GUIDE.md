@@ -256,23 +256,96 @@ writes only what differs — so a resume never double-applies.
 
 ## 5. Full end-to-end flow **[NOW]**
 
-**One command for the whole pipeline** — `run_pipeline.py` at the repo root:
+**The whole pipeline is one command** — `run_pipeline.py` at the repo root. Run it
+in this order (using any input file):
 
 ```bash
-python run_pipeline.py --input examples/01-free-utility-ios.json                    # validate + manufacture -> deploy, stop at submit gate
-python run_pipeline.py --input examples/01-free-utility-ios.json --dry-run          # manufacture only, no deploy
-python run_pipeline.py --input examples/01-free-utility-ios.json --submit --wait    # also submit (asks to confirm) + poll to READY
-python run_pipeline.py --input examples/01-free-utility-ios.json --submit --yes --wait   # non-interactive submit
+# 1. SAFE FIRST — no Apple contact at all. Just see the generated listing.
+python run_pipeline.py --input examples/11-licensed-reference-no-collection.json --dry-run
+
+# 2. FULL RUN — validate → manufacture ∥ create-or-find the app → push metadata,
+#    then STOP at the manual submit gate. If the app does not exist yet it is
+#    created here (you are prompted once, inline, for a session — see below).
+python run_pipeline.py --input examples/11-licensed-reference-no-collection.json
+
+# 3. SUBMIT — after you review in App Store Connect, submit for review + poll:
+python run_pipeline.py --input examples/11-licensed-reference-no-collection.json --submit --wait
+#    add --yes to skip the interactive "type yes" confirmation.
 ```
 
-The module CLI exposes three subcommands (`python -m asc_pipeline --help`):
+**For execution (not testing), one command does everything** — create the app,
+push metadata, submit to App Review, and poll to READY, with no gate and no
+prompts:
+
+```bash
+python run_pipeline.py --input examples/11-licensed-reference-no-collection.json --full
+```
+
+`--full` is exactly `--submit --yes --wait`: it runs the entire flow end to end
+in a single invocation. Use the phased commands above (`--dry-run`, then a plain
+run that stops at the submit gate) for testing; use `--full` when you actually
+want the app created and submitted in one shot. The only interruption `--full`
+can hit is the one-time inline Cookie prompt when an app must be created (below),
+which you can remove by setting `APPLE_SESSION_STATE_PATH` in `.env`.
+
+> ⚠️ Step 2 creates a **real app record** in your App Store Connect account and
+> pushes real metadata. Always run step 1 (`--dry-run`) first — it calls only the
+> LLM, never Apple, and prints exactly what would be pushed. Step 3 is the only
+> step that submits to App Review, and it asks you to confirm unless you pass
+> `--yes`.
+
+Prerequisites (one-time): a filled `.env` with `ASC_ISSUER_ID` and the two
+`NVIDIA_API_KEYS` (see [CONFIGURATION.md](CONFIGURATION.md)). `--dry-run` needs
+only the NVIDIA keys; steps 2 and 3 also use the `.p8` for the ASC API.
+
+The four `run_pipeline.py` flags:
+
+```bash
+python run_pipeline.py --input <file>                    # validate + manufacture -> deploy, stop at submit gate
+python run_pipeline.py --input <file> --dry-run          # manufacture only, no Apple contact
+python run_pipeline.py --input <file> --submit --wait    # also submit (asks to confirm) + poll to READY
+python run_pipeline.py --input <file> --submit --yes --wait   # non-interactive submit
+```
+
+The module CLI exposes these subcommands (`python -m asc_pipeline --help`):
 
 ```bash
 python -m asc_pipeline validate-input --input examples/01-free-utility-ios.json   # check input.json, run nothing
 python -m asc_pipeline run --input examples/01-free-utility-ios.json              # validate -> manufacture -> deploy
 python -m asc_pipeline run --input examples/01-free-utility-ios.json --dry-run    # manufacture + shape only, prints the Submission
 python -m asc_pipeline submit --job <job-id> --wait                # create the review submission, poll to READY
+python -m asc_pipeline import-console --input <console.json> --out input.json     # convert a console-shaped doc
 ```
+
+### App creation happens inside the E2E run — no separate step **[NOW]**
+
+If the input's `bundle_id` has no app record yet, the same `run_pipeline.py` /
+`run` command creates it as part of the flow. The one thing that cannot be
+automated is Apple's 2FA login, so the run asks for a session **inline** — only
+when an app actually needs creating — and never for an app that already exists or
+for `--dry-run`:
+
+```
+$ python run_pipeline.py --input examples/11-licensed-reference-no-collection.json
+
+App 'ds.kidsstory.com' has no record yet and will be CREATED, which needs an
+App Store Connect session.
+Apple's login is behind 2FA, so paste the Cookie header from a browser already
+signed in to appstoreconnect.apple.com:
+  DevTools → Network → any request to that host → Request Headers → Cookie
+Press Enter with no input to skip creation (existing apps are still reused).
+Cookie: _  ← paste it here, once
+```
+
+The pasted session is saved to `secrets/asc_iris_session.json` (gitignored) and
+reused automatically for ~8h, so later runs — including for other new apps — do
+not prompt again. To skip the prompt entirely (e.g. CI), point
+`APPLE_SESSION_STATE_PATH` in `.env` at a saved session file. If you press Enter
+to skip, the run halts with a clear message and no app is created.
+
+Note: the Iris create payload is ported from a working client but not yet
+confirmed against a live Apple `201`, so the first real creation may surface a
+payload adjustment — everything up to the POST is exercised.
 
 `run` stops at the manual submit gate and prints the exact `submit` command with
 the job id filled in. There is no separate `manufacture`, `deploy` or `poll`

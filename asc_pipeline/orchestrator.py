@@ -8,6 +8,7 @@ Flow:  input.json -> validate -> manufacture -> shape -> deploy phases
 
 from __future__ import annotations
 
+import sys
 import uuid
 
 from .config import Config
@@ -62,6 +63,88 @@ def build_iris_client(session: SessionAuth) -> IrisClient | None:
         return IrisClient(session.cookie_header())
     except SessionAuthUnavailable:
         return None
+
+
+async def resolve_iris_for_run(cfg: Config, asc: AscClient, pi: PipelineInput) -> IrisClient | None:
+    """The in-flow Iris session step, run as part of an E2E deploy — never a
+    separate command.
+
+    An existing app is reused with no session, so this only acts when the app must
+    actually be created (its bundle id has no app record yet). Apple's login is
+    behind 2FA and cannot be minted headless, so the one unavoidable human touch
+    is signing in. The primary path opens a dedicated-profile Chrome and captures
+    the resulting cookies over CDP once you finish login+2FA; that session lives
+    in a persistent profile, so later runs reuse it until Apple actually expires
+    it — no browser ever authenticates on its own (nothing for Apple to flag).
+    Falls back to pasting a Cookie header when capture is disabled or fails.
+
+    Returns the client, or None (a valid session on disk is handled by the caller;
+    a declined/failed capture returns None so ensure_app halts with a clear message).
+    """
+    # One path for both read and write, so a session captured once is reused
+    # automatically by later runs — no .env setup and no separate command.
+    path = cfg.apple_session_state_path or "secrets/asc_iris_session.json"
+    iris = build_iris_client(SessionAuth(cfg.apple_id, path))
+    if iris is not None:
+        return iris                            # a valid session already on disk
+    if await asc.find_app_id(pi.app.bundle_id) is not None:
+        return None                            # app exists → reused, no session needed
+
+    if cfg.apple_session_capture:
+        iris = await _capture_session_via_chrome(cfg, pi, path)
+        if iris is not None:
+            return iris
+    return await _capture_session_via_paste(cfg, path)
+
+
+async def _capture_session_via_chrome(cfg: Config, pi: PipelineInput,
+                                      out: str) -> IrisClient | None:
+    """Open a dedicated-profile Chrome, wait for the human login, capture cookies
+    over CDP. Returns a client on success, None to let the caller fall back."""
+    from .execution.auth.capture_session import capture_session
+    from .execution.auth.session import SessionAuthUnavailable as _Unavail
+
+    print(
+        f"\nApp {pi.app.bundle_id!r} has no record yet and will be CREATED, which "
+        f"needs an App Store Connect session.\n"
+        f"A Chrome window is opening on a dedicated profile — sign in to "
+        f"appstoreconnect.apple.com and complete 2FA.\n"
+        f"Capture happens automatically once you're signed in "
+        f"(waiting up to {cfg.apple_login_timeout_seconds:.0f}s).",
+        file=sys.stderr)
+    try:
+        n = await capture_session(
+            out, user_data_dir=cfg.apple_debug_profile_dir,
+            port=cfg.apple_debug_port,
+            login_timeout=cfg.apple_login_timeout_seconds)
+    except _Unavail as e:
+        print(f"session capture unavailable ({e}); falling back to paste",
+              file=sys.stderr)
+        return None
+    print(f"session captured ({n} cookies) → {out}", file=sys.stderr)
+    return build_iris_client(SessionAuth(cfg.apple_id, out))
+
+
+async def _capture_session_via_paste(cfg: Config, out: str) -> IrisClient | None:
+    """Fallback for a headless box or disabled capture: paste a Cookie header
+    from a browser already signed in to appstoreconnect.apple.com."""
+    from .execution.auth.session import write_session_from_cookie_header
+
+    print(
+        "\nPaste the Cookie header from a browser already signed in to "
+        "appstoreconnect.apple.com:\n"
+        "  DevTools → Network → any request to that host → Request Headers → Cookie\n"
+        "Press Enter with no input to skip creation (existing apps are still reused).",
+        file=sys.stderr)
+    try:
+        header = input("Cookie: ").strip()
+    except EOFError:                            # non-interactive stdin (CI, piped)
+        header = ""
+    if not header:
+        return None
+    n = write_session_from_cookie_header(header, out)
+    print(f"session saved ({n} cookies) → {out}", file=sys.stderr)
+    return build_iris_client(SessionAuth(cfg.apple_id, out))
 
 
 async def ensure_app_stage(asc: AscClient, iris: IrisClient | None,

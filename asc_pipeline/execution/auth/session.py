@@ -78,3 +78,43 @@ class SessionAuth:
             raise SessionAuthUnavailable(
                 "persisted storageState has no apple.com cookies — re-authenticate")
         return "; ".join(parts)
+
+
+# ---- session capture (write side) -----------------------------------------
+# There is no way to MINT an App Store Connect session headless — the login is
+# behind Apple's interactive 2FA. But once a human is logged in to
+# appstoreconnect.apple.com in any browser, the session already exists as cookies;
+# these turn a copied `Cookie:` request header into the storageState file
+# cookie_header() reads back, so app creation has a real, runnable path without a
+# browser-automation dependency.
+
+def storage_state_from_cookie_header(cookie_header: str) -> dict:
+    """Parse a raw `Cookie:` header (`name=value; name2=value2`) into a
+    Playwright-storageState-shaped dict. Every cookie is tagged domain
+    `.apple.com` so cookie_header()'s apple.com filter keeps it; the Iris client
+    concatenates them into one outbound header, so the exact per-cookie domain
+    does not matter for sending."""
+    cookies = []
+    for part in cookie_header.split(";"):
+        part = part.strip()
+        name, sep, value = part.partition("=")
+        if not sep or not name.strip():
+            continue
+        cookies.append({"name": name.strip(), "value": value.strip(),
+                        "domain": ".apple.com", "path": "/"})
+    return {"cookies": cookies}
+
+
+def write_session_from_cookie_header(cookie_header: str, path: str | Path) -> int:
+    """Write the session file to `path` from a copied Cookie header. Returns the
+    number of cookies stored. Raises SessionAuthUnavailable if none parsed."""
+    state = storage_state_from_cookie_header(cookie_header)
+    if not state["cookies"]:
+        raise SessionAuthUnavailable(
+            "no cookies parsed — paste the full Cookie request header from a "
+            "logged-in appstoreconnect.apple.com request (name=value; name2=value2)")
+    p = Path(path)
+    if p.parent != Path(""):
+        p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(state, indent=2))
+    return len(state["cookies"])

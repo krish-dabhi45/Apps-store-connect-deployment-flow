@@ -1,0 +1,125 @@
+"""Offline tests for CDP session capture: the apple.com cookie filter, the
+storageState mapping (and its round-trip through SessionAuth.cookie_header), and
+the actual CDP Storage.getCookies request framing — exercised against a local
+websockets server so no real Chrome is needed. No network, no live Apple ID."""
+
+import asyncio
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+import websockets
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from asc_pipeline.execution.auth import capture_session as cs
+from asc_pipeline.execution.auth.session import SessionAuth, SessionAuthUnavailable
+
+
+# ---- apple.com filter -----------------------------------------------------
+
+def test_apple_filter_keeps_every_apple_subdomain_and_drops_others():
+    cookies = [
+        {"name": "myacinfo", "domain": ".apple.com"},
+        {"name": "dqsid", "domain": "appstoreconnect.apple.com"},
+        {"name": "aidsp", "domain": "idmsa.apple.com"},
+        {"name": "evil", "domain": "notapple.com"},
+        {"name": "phish", "domain": "apple.com.evil.com"},
+        {"name": "ga", "domain": ".google.com"},
+    ]
+    kept = {c["name"] for c in cs._apple_cookies(cookies)}
+    assert kept == {"myacinfo", "dqsid", "aidsp"}
+
+
+# ---- storageState mapping + round-trip ------------------------------------
+
+def test_to_storage_state_preserves_domain_path_and_flags():
+    st = cs._to_storage_state([
+        {"name": "myacinfo", "value": "T", "domain": ".apple.com", "path": "/",
+         "expires": 1e10, "httpOnly": True, "secure": True},
+    ])
+    assert st["cookies"] == [{
+        "name": "myacinfo", "value": "T", "domain": ".apple.com", "path": "/",
+        "expires": 1e10, "httpOnly": True, "secure": True}]
+
+
+def test_captured_file_is_readable_by_cookie_header():
+    st = cs._to_storage_state([
+        {"name": "myacinfo", "value": "AUTH", "domain": ".apple.com"},
+        {"name": "dqsid", "value": "S", "domain": "appstoreconnect.apple.com"},
+        {"name": "other", "value": "Z", "domain": "example.com"},
+    ])
+    f = tempfile.mktemp(suffix=".json")
+    Path(f).write_text(json.dumps(st))
+    hdr = SessionAuth(None, f).cookie_header()
+    assert "myacinfo=AUTH" in hdr and "dqsid=S" in hdr
+    assert "other" not in hdr  # non-apple cookie is not sent
+
+
+# ---- CDP request framing against a local websockets server ----------------
+
+_FAKE_COOKIES = [
+    {"name": "myacinfo", "value": "T", "domain": ".apple.com", "path": "/",
+     "httpOnly": True, "secure": True},
+    {"name": "geo", "value": "IN", "domain": ".apple.com", "path": "/"},
+]
+
+
+async def _fake_cdp(ws):
+    """Minimal CDP browser target: answers Storage.getCookies with our cookies,
+    and errors on the removed Network.getAllCookies (as Chrome 150 does)."""
+    async for raw in ws:
+        req = json.loads(raw)
+        if req["method"] == "Storage.getCookies":
+            await ws.send(json.dumps({"id": req["id"],
+                                      "result": {"cookies": _FAKE_COOKIES}}))
+        else:
+            await ws.send(json.dumps({"id": req["id"], "error": {
+                "code": -32601, "message": f"{req['method']} wasn't found"}}))
+
+
+def test_get_all_cookies_speaks_storage_getcookies():
+    async def run():
+        async with websockets.serve(_fake_cdp, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            got = await cs._get_all_cookies(f"ws://127.0.0.1:{port}")
+            assert [c["name"] for c in got] == ["myacinfo", "geo"]
+    asyncio.run(run())
+
+
+def test_get_all_cookies_surfaces_cdp_error():
+    async def bad(ws):
+        async for raw in ws:
+            req = json.loads(raw)
+            await ws.send(json.dumps({"id": req["id"], "error": {
+                "code": -32601, "message": "'Storage.getCookies' wasn't found"}}))
+
+    async def run():
+        async with websockets.serve(bad, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            try:
+                await cs._get_all_cookies(f"ws://127.0.0.1:{port}")
+                assert False, "expected SessionAuthUnavailable"
+            except SessionAuthUnavailable as e:
+                assert "getCookies" in str(e)
+    asyncio.run(run())
+
+
+def test_browser_ws_url_times_out_when_no_debug_port():
+    async def run():
+        try:
+            # nothing is listening on this port → fast timeout, clear message
+            await cs._browser_ws_url(59999, connect_timeout=1.0)
+            assert False, "expected SessionAuthUnavailable"
+        except SessionAuthUnavailable as e:
+            assert "did not come up" in str(e)
+    asyncio.run(run())
+
+
+if __name__ == "__main__":
+    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for fn in fns:
+        fn()
+        print("PASS", fn.__name__)
+    print(f"\n{len(fns)} passed")

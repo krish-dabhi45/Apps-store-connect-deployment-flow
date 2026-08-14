@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from ..validators import age_rating, limits, semantic
 from .agent_loop import Findings, LLMClient, run_agent
-from .disclosure import append_disclosure
+from .disclosure import append_disclosure, build_purchase_disclosure as disclosure_block
 from .prompts import AGENT1_CONTENT
 
 _CONTENT_LIMITS = {
@@ -42,12 +42,17 @@ def build_content_user(concept: dict) -> str:
     else:
         lines.append("First release with no changelog — leave whatsNew empty.")
     # The purchase disclosure is appended deterministically after generation, so
-    # the model must not write its own version of it.
-    if concept.get("has_purchases"):
-        lines.append("This app sells in-app purchases. Do NOT write subscription "
-                     "prices, renewal terms, or Terms/Privacy links — an exact "
-                     "disclosure block is appended automatically after the "
-                     "description you write.")
+    # the model must not write its own version of it AND must leave room for it:
+    # its length is reserved from the 4000-char description budget.
+    if concept.get("has_purchases") and concept.get("monetization") is not None:
+        reserve = len(disclosure_block(concept["monetization"])) + 2
+        budget = limits.DESCRIPTION_MAX_CHARS - reserve
+        lines.append(
+            f"This app sells in-app purchases. A {reserve}-character purchase "
+            f"disclosure is appended automatically AFTER your description, so write "
+            f"the description in at most {budget} characters (NOT {limits.DESCRIPTION_MAX_CHARS}) "
+            f"and do NOT write any subscription prices, renewal terms, or "
+            f"Terms/Privacy links yourself.")
     return "\n".join(lines)
 
 
@@ -95,12 +100,14 @@ def _validate_content(data, concept: dict | None = None) -> tuple[dict, Findings
         return {}, [semantic.Finding("agent1_content", "not_object", "expected a JSON object")]
     findings: Findings = []
     concept = concept or {}
-    # Append the purchase disclosure BEFORE the limit checks, so the 4000-char
-    # description budget is measured on the text that actually ships. Appending
-    # after validation could push a passing description over Apple's cap.
+    # The purchase disclosure is appended AFTER validation, and its length is
+    # RESERVED from the description budget here — so the model is held to
+    # `4000 - block` for its own text and the model+block total always fits
+    # Apple's 4000-char cap. (Appending first then checking against 4000 made a
+    # long-but-valid description fail on a limit it could not see or fix.)
     monetization = concept.get("monetization")
-    if monetization is not None and isinstance(data.get("description"), str):
-        data["description"] = append_disclosure(data["description"], monetization)
+    block = disclosure_block(monetization) if monetization is not None else ""
+    block_reserve = len(block) + 2 if block else 0  # +2 for the "\n\n" separator
     # whatsNew must be non-empty exactly when the input carries a changelog:
     # Apple requires it on every version after the first, and forbids inventing
     # changes that did not happen.
@@ -114,8 +121,9 @@ def _validate_content(data, concept: dict | None = None) -> tuple[dict, Findings
             findings.append(semantic.Finding(f"content.{key}", "missing", f"{key} missing or empty"))
     for key, max_chars in _CONTENT_LIMITS.items():
         if isinstance(data.get(key), str):
+            eff_max = max_chars - block_reserve if key == "description" else max_chars
             findings += semantic.check_curse_words(f"content.{key}", data[key])
-            findings += semantic.check_char_limit(f"content.{key}", data[key], max_chars)
+            findings += semantic.check_char_limit(f"content.{key}", data[key], eff_max)
     if isinstance(data.get("keywords"), str):
         # Strip name-redundant terms first — it frees byte budget, so the
         # subsequent byte-fit drops fewer (if any) trailing terms.
@@ -125,6 +133,10 @@ def _validate_content(data, concept: dict | None = None) -> tuple[dict, Findings
         findings += semantic.check_curse_words("content.keywords", data["keywords"])
         findings += semantic.check_keywords_bytes("content.keywords", data["keywords"])
     findings += age_rating.validate_age_rating("content.ageRating", data.get("ageRating"))
+    # Append only once findings are gathered on the model's own text. The append
+    # is idempotent, so a repair-loop retry never stacks two blocks.
+    if block and isinstance(data.get("description"), str):
+        data["description"] = append_disclosure(data["description"], monetization)
     return data, findings
 
 

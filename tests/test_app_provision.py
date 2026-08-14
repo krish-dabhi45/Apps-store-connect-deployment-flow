@@ -135,6 +135,30 @@ def test_cookie_header_unavailable_without_session():
         pass
 
 
+def test_write_session_from_cookie_header_round_trips():
+    """The iris-session command's core: a copied Cookie header becomes a session
+    file that cookie_header() reads straight back."""
+    from asc_pipeline.execution.auth.session import write_session_from_cookie_header
+
+    with tempfile.TemporaryDirectory() as d:
+        path = str(Path(d) / "nested" / "session.json")  # parent created on demand
+        n = write_session_from_cookie_header("myacinfo=AAA; dqsid=BBB; itctx=CCC", path)
+        assert n == 3
+        header = SessionAuth(storage_state_path=path).cookie_header()
+        assert header == "myacinfo=AAA; dqsid=BBB; itctx=CCC"
+
+
+def test_write_session_rejects_empty_header():
+    from asc_pipeline.execution.auth.session import write_session_from_cookie_header
+
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            write_session_from_cookie_header("   ;  ; ", str(Path(d) / "s.json"))
+            assert False, "expected SessionAuthUnavailable"
+        except SessionAuthUnavailable:
+            pass
+
+
 # ---- ensure_app node ------------------------------------------------------
 
 class FakeAsc:

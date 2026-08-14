@@ -27,7 +27,9 @@ from asc_pipeline.input_validator import to_concept
 
 from test_manufacture import GoodClient
 
-EXAMPLES = sorted((Path(__file__).resolve().parents[1] / "examples").glob("0*.json"))
+# Every example, however many there are — the set grows as inputs are added, so
+# this globs all of them rather than pinning a count that goes stale on each add.
+EXAMPLES = sorted((Path(__file__).resolve().parents[1] / "examples").glob("[0-9]*.json"))
 
 
 def _declared_bundle_id(path: Path) -> str:
@@ -70,7 +72,7 @@ def _plan_for(path: Path) -> dict:
 
 
 def test_every_example_pushes_its_own_bundle_id():
-    assert len(EXAMPLES) == 7, [p.name for p in EXAMPLES]
+    assert EXAMPLES, "no example files found"
     for path in EXAMPLES:
         declared = _declared_bundle_id(path)
         plan = _plan_for(path)
@@ -87,19 +89,14 @@ def test_every_example_pushes_its_own_bundle_id():
         assert asc.looked_up == [declared], path.name
 
 
-def test_examples_carry_the_real_account_bundle_ids():
-    """The seven inputs must point at the real apps created in the account —
-    not the retired fictional ids that caused the PUSH_API halt."""
-    declared = {_declared_bundle_id(p) for p in EXAMPLES}
-    assert declared == {
-        "com.example.MapWifi",
-        "pd.editor.com",
-        "com.example.flutter.screen.time",
-        "ds.gpsmapcamera.com",
-        "com.exmp.lock",
-        "ds.kidsstory.com",
-        "com.example.zenithAsmr",
-    }
+def test_each_bundle_id_appears_in_exactly_one_example():
+    """SKU and metadata are immutable per app record, so two files declaring the
+    same bundle id would be a contradiction, not two cases. Every example must
+    carry a non-empty bundle id, unique across the set."""
+    ids = [_declared_bundle_id(p) for p in EXAMPLES]
+    assert all(i and i.strip() for i in ids), "an example has an empty bundle id"
+    dupes = {i for i in ids if ids.count(i) > 1}
+    assert not dupes, f"bundle ids reused across files: {sorted(dupes)}"
 
 
 if __name__ == "__main__":
