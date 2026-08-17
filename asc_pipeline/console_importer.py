@@ -254,12 +254,12 @@ def import_console_document(doc: dict) -> tuple[PipelineInput, list[Coverage]]:
     contact = take("app_review_information", "Contact Information") or {}
     if contact:
         mapped("app_review_information", "Contact Information",
-               "review.contact_* (collected; pushing to appStoreReviewDetails is "
-               "not implemented yet — no reconcile for that resource)")
+               "review.contact_* (pushed to appStoreReviewDetails during deploy; "
+               "Apple requires all four contact fields, phone in +<countrycode> form)")
     signin = take("app_review_information", "Sign-In Information") or {}
     if signin:
         mapped("app_review_information", "Sign-In Information",
-               "review.demo_account_* (same appStoreReviewDetails caveat)")
+               "review.demo_account_* (pushed to appStoreReviewDetails during deploy)")
     if take("app_review_information", "Notes") is not None:
         report.append(Coverage(
             "app_review_information", "Notes", "unsupported",

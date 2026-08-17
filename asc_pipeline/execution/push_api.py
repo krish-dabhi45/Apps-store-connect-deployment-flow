@@ -8,11 +8,14 @@ submit step can find them.
 from __future__ import annotations
 
 import asyncio
+import logging
 from decimal import Decimal
 
 from ..halt import HaltForHuman, RetriableError
 from .asc_client import AscClient
 from .jobs import Job
+
+log = logging.getLogger(__name__)
 
 
 async def push_api_handler(job: Job, client: AscClient) -> None:
@@ -64,8 +67,15 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
                 await client.reconcile("ageRatingDeclarations", decl_id,
                                        plan["age_rating"], current=current)
 
+        async def category() -> None:
+            # Required for review submission — Apple 409s the submission item
+            # while the appInfo has no primaryCategory.
+            if plan.get("primary_category"):
+                await client.set_primary_category(app_info_id, plan["primary_category"])
+
         await asyncio.gather(
-            age_rating(), *(one(loc, a) for loc, a in plan["app_info_localizations"].items()))
+            age_rating(), category(),
+            *(one(loc, a) for loc, a in plan["app_info_localizations"].items()))
 
     async def version_branch() -> str:
         # Reconcile versionString too, so a reused editable version is aligned to
@@ -88,6 +98,17 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
             await client.reconcile("appStoreVersionLocalizations", loc_id, attrs, current=current)
 
         await asyncio.gather(*(one(loc, a) for loc, a in plan["version_localizations"].items()))
+        # Review contact/demo/notes live on the version; required for review
+        # submission just like primaryCategory. An incomplete contact block is
+        # skipped (not failed): the deploy still succeeds, and the submission
+        # preflight reports exactly what is missing.
+        rd = plan.get("review_details")
+        if rd and not await client.upsert_review_details(version_id, rd):
+            log.warning(
+                "review details NOT pushed: Apple requires review.contact_first_name, "
+                "contact_last_name, contact_email and contact_phone (international "
+                "format, e.g. +91 ...) to create appStoreReviewDetails — fill them "
+                "in the input; submission stays blocked until then")
         return version_id
 
     async def pricing_branch() -> None:
@@ -124,9 +145,68 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
             return
         await client.create_app_availability(app_id, sorted(desired), new_flag)
 
-    _, _, version_id, _, _ = await asyncio.gather(
+    async def products_branch() -> None:
+        # Create + price real IAPs and subscriptions. Idempotent: find-by-productId
+        # first, and skip pricing when a price already exists, so a resume never
+        # double-creates. Verified flows: IAP = create -> price schedule;
+        # subscription = group -> subscription -> availability -> UPFRONT price.
+        prods = plan.get("products") or {}
+        iaps = prods.get("in_app_purchases") or []
+        subs = prods.get("subscriptions") or []
+        if not (iaps or subs):
+            return
+        base = prods.get("base_territory") or "USA"
+
+        async def one_iap(p: dict) -> None:
+            iap_id = await client.find_in_app_purchase(app_id, p["product_id"]) \
+                or await client.create_in_app_purchase(app_id, p["name"], p["product_id"], p["type"])
+            if not await client.iap_has_price(iap_id):
+                pp = await client.resolve_iap_price_point_id(iap_id, base, p["price"])
+                if not pp:
+                    raise RetriableError(f"no {base} IAP price point for {p['price']!r} ({p['product_id']})")
+                await client.create_iap_price_schedule(iap_id, base, pp)
+
+        tasks = [one_iap(p) for p in iaps]
+        if subs:
+            group_id = await client.find_subscription_group(app_id, prods["subscription_group"]) \
+                or await client.create_subscription_group(app_id, prods["subscription_group"])
+            all_terr = await client.all_territory_ids()
+
+            async def one_sub(p: dict) -> None:
+                sub_id = await client.find_subscription(group_id, p["product_id"]) \
+                    or await client.create_subscription(group_id, p["name"], p["product_id"], p["period"])
+                # Availability (enables the UPFRONT plan) must exist before pricing.
+                if not await client.subscription_has_availability(sub_id):
+                    await client.create_subscription_availability(sub_id, all_terr)
+                if not await client.subscription_has_price(sub_id):
+                    pp = await client.resolve_subscription_price_point_id(sub_id, base, p["price"], "UPFRONT")
+                    if not pp:
+                        raise RetriableError(f"no {base} subscription price point for {p['price']!r} ({p['product_id']})")
+                    await client.create_subscription_price(sub_id, pp, "UPFRONT")
+
+            tasks += [one_sub(p) for p in subs]
+        await asyncio.gather(*tasks)
+
+    _, _, version_id, _, _, _ = await asyncio.gather(
         content_rights_branch(), app_info_branch(), version_branch(),
-        pricing_branch(), availability_branch())
+        pricing_branch(), availability_branch(), products_branch())
+
+    # Screenshots — uploaded AFTER version_branch so the primary-locale version
+    # localization exists. Idempotent: skip a display-type set that already has
+    # screenshots, so a resume never re-uploads.
+    shots = (plan.get("media") or {}).get("screenshots") or []
+    if any(s.get("files") for s in shots):
+        primary_locale = next(iter(plan.get("version_localizations") or {}), None)
+        locs = await client.version_localizations(version_id)
+        loc_id = (locs.get(primary_locale) or (None,))[0]
+        if loc_id:
+            for s in shots:
+                if not s.get("files"):
+                    continue
+                set_id = await client.find_or_create_screenshot_set(loc_id, s["display_type"])
+                if await client.screenshot_set_count(set_id) == 0:
+                    for f in s["files"]:
+                        await client.upload_screenshot(set_id, f)
 
     job.payload["app_id"] = app_id
     job.payload["version_id"] = version_id

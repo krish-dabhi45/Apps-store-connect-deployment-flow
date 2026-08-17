@@ -57,6 +57,12 @@ def to_concept(pi: PipelineInput) -> dict:
     seeds + passthrough URLs)."""
     return {
         "bundle_id": pi.app.bundle_id,
+        # The store display name is PINNED to the registered brand name, not
+        # LLM-invented. Apple enforces global name uniqueness; a re-manufactured
+        # generic name ("Private Web Browser") collides with another account and
+        # 409s DUPLICATE.DIFFERENT_ACCOUNT. app.name is the unique brand the app
+        # record was created under, so it always reconciles cleanly.
+        "app_name": pi.app.name,
         "sku": pi.app.sku,
         "versionString": pi.app.version_string,
         "copyright": pi.app.copyright,

@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ContentRights = Literal["DOES_NOT_USE_THIRD_PARTY_CONTENT", "USES_THIRD_PARTY_CONTENT"]
 Platform = Literal["IOS", "MAC_OS", "TV_OS", "VISION_OS"]
@@ -217,6 +217,113 @@ class Monetization(BaseModel):
         return bool(self.subscription_plans or self.one_time_purchases)
 
 
+_IAP_TYPES = {"CONSUMABLE", "NON_CONSUMABLE", "NON_RENEWING_SUBSCRIPTION"}
+_SUB_PERIODS = {"ONE_WEEK", "ONE_MONTH", "TWO_MONTHS", "THREE_MONTHS", "SIX_MONTHS", "ONE_YEAR"}
+
+
+class IapProduct(BaseModel):
+    """A one-time in-app purchase that is actually CREATED and PRICED via the API
+    (distinct from Monetization, which only drives disclosure text)."""
+    model_config = ConfigDict(extra="forbid")
+    name: str                              # display name, Apple hard cap 30 chars
+    product_id: str                        # globally-unique product id
+    type: str                              # CONSUMABLE / NON_CONSUMABLE / NON_RENEWING_SUBSCRIPTION
+    price: str                             # customer price in base_territory, e.g. "1.99"
+
+    @field_validator("type")
+    @classmethod
+    def _valid_type(cls, v: str) -> str:
+        if v not in _IAP_TYPES:
+            raise ValueError(f"iap type must be one of {sorted(_IAP_TYPES)}")
+        return v
+
+
+class SubscriptionProduct(BaseModel):
+    """An auto-renewable subscription tier — created, made available, and priced."""
+    model_config = ConfigDict(extra="forbid")
+    name: str                              # display name, Apple hard cap 30 chars
+    product_id: str
+    period: str                            # ONE_WEEK / ONE_MONTH / ... / ONE_YEAR
+    price: str
+
+    @field_validator("period")
+    @classmethod
+    def _valid_period(cls, v: str) -> str:
+        if v not in _SUB_PERIODS:
+            raise ValueError(f"subscription period must be one of {sorted(_SUB_PERIODS)}")
+        return v
+
+
+class Products(BaseModel):
+    """Real IAP + subscription products to create and price. Omit for none."""
+    model_config = ConfigDict(extra="forbid")
+    base_territory: str = "USA"            # territory whose price tier is matched
+    in_app_purchases: list[IapProduct] = Field(default_factory=list)
+    subscription_group: str = ""           # reference name; required if subscriptions present
+    subscriptions: list[SubscriptionProduct] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _group_required_for_subs(self) -> "Products":
+        if self.subscriptions and not self.subscription_group.strip():
+            raise ValueError("products.subscription_group is required when subscriptions are present")
+        return self
+
+    @property
+    def any(self) -> bool:
+        return bool(self.in_app_purchases or self.subscriptions)
+
+
+# Human plan labels for the description disclosure, derived from the subscription
+# period when the author gave real products but no monetization prose.
+_PERIOD_LABEL = {
+    "ONE_WEEK": "Weekly", "ONE_MONTH": "Monthly", "TWO_MONTHS": "Every 2 months",
+    "THREE_MONTHS": "Every 3 months", "SIX_MONTHS": "Every 6 months", "ONE_YEAR": "Yearly",
+}
+
+
+def _plans_from_subscriptions(subs: list["SubscriptionProduct"]) -> list[str]:
+    out: list[str] = []
+    for s in subs:
+        label = _PERIOD_LABEL.get(s.period, s.period)
+        if label not in out:
+            out.append(label)
+    return out
+
+
+# App Store screenshot display types (device size buckets). One appScreenshotSet
+# per type per locale. iPhone 6.5" = 1242x2688; 6.7" = 1290x2796.
+_SCREENSHOT_DISPLAY_TYPES = {
+    "APP_IPHONE_67", "APP_IPHONE_65", "APP_IPHONE_61", "APP_IPHONE_58", "APP_IPHONE_55",
+    "APP_IPHONE_47", "APP_IPAD_PRO_129", "APP_IPAD_PRO_3GEN_129", "APP_IPAD_PRO_3GEN_11",
+    "APP_IPAD_105", "APP_IPAD_97",
+}
+
+
+class ScreenshotSetInput(BaseModel):
+    """Screenshots for one device display type, in order. `files` are paths on disk;
+    each must match the exact pixel size Apple requires for that display type."""
+    model_config = ConfigDict(extra="forbid")
+    display_type: str
+    files: list[str] = Field(default_factory=list)
+
+    @field_validator("display_type")
+    @classmethod
+    def _valid_display(cls, v: str) -> str:
+        if v not in _SCREENSHOT_DISPLAY_TYPES:
+            raise ValueError(f"display_type must be one of {sorted(_SCREENSHOT_DISPLAY_TYPES)}")
+        return v
+
+
+class MediaInput(BaseModel):
+    """Screenshots to upload to the app's primary-locale version. Omit for none."""
+    model_config = ConfigDict(extra="forbid")
+    screenshots: list[ScreenshotSetInput] = Field(default_factory=list)
+
+    @property
+    def any(self) -> bool:
+        return any(s.files for s in self.screenshots)
+
+
 class ReviewInfo(BaseModel):
     model_config = ConfigDict(extra="forbid")
     contact_first_name: str = ""
@@ -245,3 +352,24 @@ class PipelineInput(BaseModel):
     # In-app purchases sold inside the app. Omit for an app that sells nothing
     # in-app; no subscription disclosure is then added to the description.
     monetization: Monetization = Field(default_factory=Monetization)
+    # Real IAP + subscription products to create and price via the API.
+    products: Products = Field(default_factory=Products)
+    # Screenshots to upload to the primary-locale version.
+    media: MediaInput = Field(default_factory=MediaInput)
+
+    @model_validator(mode="after")
+    def _sync_disclosure_from_products(self) -> "PipelineInput":
+        # The description disclosure is built from `monetization`, but the products
+        # actually created + priced live in `products`. If an input declares real
+        # products but no monetization prose, derive it from the products so a
+        # pushed purchase can NEVER ship without the Apple-required disclosure.
+        # When monetization is already populated it stays the author's source of
+        # truth (so file 11's hand-written block is untouched). Deriving
+        # subscription_plans flips has_subscriptions on, which makes the input
+        # validator enforce terms_url/privacy_url — the correct Apple gate.
+        if self.products.any and not self.monetization.has_purchases:
+            self.monetization.subscription_plans = _plans_from_subscriptions(self.products.subscriptions)
+            self.monetization.one_time_purchases = [p.name for p in self.products.in_app_purchases]
+            if not self.monetization.privacy_url:
+                self.monetization.privacy_url = self.urls.privacy_policy_url
+        return self

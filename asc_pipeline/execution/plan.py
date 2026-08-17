@@ -16,6 +16,28 @@ _VERSION_LOCALIZATION_FIELDS = (
     "description", "keywords", "promotionalText", "whatsNew", "marketingUrl", "supportUrl",
 )
 
+
+def _review_details(review: dict, notes: str) -> dict:
+    """appStoreReviewDetails attributes from the input's review section. Empty
+    fields are omitted so a blank input never clears a value already in ASC."""
+    attrs = {dst: review[src] for src, dst in (
+        ("contact_first_name", "contactFirstName"),
+        ("contact_last_name", "contactLastName"),
+        ("contact_email", "contactEmail"),
+        ("contact_phone", "contactPhone"),
+    ) if review.get(src)}
+    if notes:
+        attrs["notes"] = notes
+    # Always explicit so flipping demo_account_required back to false clears a
+    # stale true on Apple's side via reconcile.
+    attrs["demoAccountRequired"] = bool(review.get("demo_account_required"))
+    if attrs["demoAccountRequired"]:
+        for src, dst in (("demo_account_name", "demoAccountName"),
+                         ("demo_account_password", "demoAccountPassword")):
+            if review.get(src):
+                attrs[dst] = review[src]
+    return attrs
+
 def to_deploy_plan(
     submission: dict,
     *,
@@ -25,6 +47,9 @@ def to_deploy_plan(
     manual_submit: bool,
     skip_session: bool,
     platform: str = "IOS",
+    products: dict | None = None,
+    media: dict | None = None,
+    review: dict | None = None,
 ) -> dict:
     app_info_localizations: dict[str, dict] = {}
     version_localizations: dict[str, dict] = {}
@@ -59,6 +84,9 @@ def to_deploy_plan(
         "app_info_localizations": app_info_localizations,
         "version_localizations": version_localizations,
         "review_notes": submission.get("reviewNotes", ""),
+        # Input's review contact + demo account + the manufactured notes, shaped
+        # as appStoreReviewDetails attributes (pushed in push_api.version_branch).
+        "review_details": _review_details(review or {}, submission.get("reviewNotes", "")),
         "age_rating": submission.get("ageRating", {}),
         # Agent-2 output — mapped to Iris tokens and pushed in the session phase.
         "privacy_usages": submission.get("privacyUsages", []),
@@ -67,6 +95,10 @@ def to_deploy_plan(
         "scheduled_release_date": submission.get("scheduledReleaseDate"),
         "territories": submission.get("territories"),
         "price_point": submission.get("pricePoint"),
+        # IAP + subscription products — input passthrough (not manufactured).
+        "products": products or {},
+        # Screenshots to upload — input passthrough.
+        "media": media or {},
         "manual_submit": manual_submit,
         "skip_session": skip_session,
     }

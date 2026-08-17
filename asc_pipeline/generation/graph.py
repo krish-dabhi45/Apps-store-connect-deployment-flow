@@ -67,7 +67,7 @@ def aggregator_node(state: ManufactureState) -> dict:
         return {"findings": cf, "submission": None}
     try:
         listing = LocalizedListing(
-            locale=c["locale"], name=content["name"], subtitle=content.get("subtitle", ""),
+            locale=c["locale"], name=c.get("app_name") or content["name"], subtitle=content.get("subtitle", ""),
             description=content["description"], keywords=content.get("keywords", ""),
             promotionalText=content.get("promotionalText", ""), whatsNew=content.get("whatsNew", ""),
             marketingUrl=c.get("marketingUrl", ""), supportUrl=c.get("supportUrl", ""),

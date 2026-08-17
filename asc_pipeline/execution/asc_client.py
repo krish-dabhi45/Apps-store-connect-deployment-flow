@@ -15,7 +15,9 @@ reviewSubmissionItems. Transport is injectable for tests.
 from __future__ import annotations
 
 import asyncio
-import datetime as _dt
+import hashlib
+import json as _json
+import os
 from decimal import Decimal, InvalidOperation
 
 import httpx
@@ -58,9 +60,28 @@ class ReconcileError(RetriableError):
     """Read-back did not match desired after PATCH."""
 
 
+def _error_details(body: str) -> str:
+    """Flatten an ASC error body into the reasons that matter.
+
+    STATE_ERROR replies bury the actual cause in meta.associatedErrors (e.g.
+    "The build associated with appStoreVersions … was not found"); truncating
+    the raw JSON cuts those off and leaves only the useless outer title.
+    """
+    try:
+        errors = _json.loads(body).get("errors", [])
+    except (ValueError, AttributeError):
+        return body[:500]
+    parts: list[str] = []
+    for e in errors:
+        parts.append(e.get("detail") or e.get("title") or e.get("code") or "")
+        for assoc in (e.get("meta", {}).get("associatedErrors") or {}).values():
+            parts += [a.get("detail") or a.get("title") or "" for a in assoc]
+    return " | ".join(p for p in parts if p) or body[:500]
+
+
 class AscApiError(RetriableError):
     def __init__(self, status: int, body: str):
-        super().__init__(f"ASC API {status}: {body[:200]}")
+        super().__init__(f"ASC API {status}: {_error_details(body)}")
         self.status = status
 
 
@@ -260,6 +281,61 @@ class AscClient:
                 return it["id"]
         return items[0]["id"]
 
+    async def set_primary_category(self, app_info_id: str, category_id: str) -> None:
+        """Reconcile the appInfo's primaryCategory relationship. `category_id`
+        is an appCategories id such as "UTILITIES". Apple refuses to attach a
+        version to a review submission while this is unset."""
+        data = await self._request("GET", f"/v1/appInfos/{app_info_id}",
+                                   params={"include": "primaryCategory"})
+        rel = ((data.get("data", {}).get("relationships") or {})
+               .get("primaryCategory") or {}).get("data") or {}
+        if rel.get("id") == category_id:
+            return
+        await self._request("PATCH", f"/v1/appInfos/{app_info_id}", json={"data": {
+            "type": "appInfos", "id": app_info_id,
+            "relationships": {"primaryCategory": {
+                "data": {"type": "appCategories", "id": category_id}}}}})
+
+    # Apple 409s a POST /v1/appStoreReviewDetails that lacks any of these (and
+    # demo credentials when demoAccountRequired is true).
+    _REVIEW_CONTACT_REQUIRED = (
+        "contactFirstName", "contactLastName", "contactEmail", "contactPhone")
+
+    def review_details_creatable(self, attrs: dict) -> bool:
+        """True when `attrs` carries everything Apple requires to CREATE an
+        appStoreReviewDetail. PATCHing an existing one has no such minimum."""
+        if not all(attrs.get(k) for k in self._REVIEW_CONTACT_REQUIRED):
+            return False
+        # Apple: "Preface the phone number with '+' followed by the country code".
+        if not str(attrs["contactPhone"]).startswith("+"):
+            return False
+        if attrs.get("demoAccountRequired") and not (
+                attrs.get("demoAccountName") and attrs.get("demoAccountPassword")):
+            return False
+        return True
+
+    async def upsert_review_details(self, version_id: str, attrs: dict) -> bool:
+        """Create or reconcile the version's appStoreReviewDetail (review
+        contact, demo account, notes) — required before the version can join a
+        review submission. Returns False when nothing exists yet AND `attrs` is
+        missing fields Apple requires for creation: skipping keeps a deploy of
+        an incomplete input succeeding (as it did before this push existed)
+        instead of burning the phase's retry budget on a guaranteed 409."""
+        data = await self._get_optional(
+            f"/v1/appStoreVersions/{version_id}/appStoreReviewDetail")
+        existing = (data or {}).get("data")
+        if not existing:
+            if not self.review_details_creatable(attrs):
+                return False
+            await self._request("POST", "/v1/appStoreReviewDetails", json={"data": {
+                "type": "appStoreReviewDetails", "attributes": attrs,
+                "relationships": {"appStoreVersion": {
+                    "data": {"type": "appStoreVersions", "id": version_id}}}}})
+            return True
+        await self.reconcile("appStoreReviewDetails", existing["id"], attrs,
+                             current=existing.get("attributes", {}))
+        return True
+
     async def age_rating_declaration(self, app_info_id: str) -> tuple[str, dict] | None:
         """(id, attributes) of the AppInfo's AgeRatingDeclaration, or None.
 
@@ -396,8 +472,21 @@ class AscClient:
                                         price_point_id: str, start_date: str | None = None) -> str:
         """POST a schedule with one manual price. The inline appPrices resource is
         referenced from `manualPrices` by a client-minted local id (Apple resolves
-        it server-side). startDate defaults to today (effective now)."""
+        it server-side).
+
+        startDate is OMITTED for the base price (effective immediately). Apple
+        rejects a today/past startDate with 409 INVALID_START_DATE — an explicit
+        startDate is only valid for a genuinely FUTURE scheduled price change, so we
+        send one only when the caller passes a real future date."""
         price_id = "${local-manual-price-1}"
+        price_resource = {
+            "type": "appPrices",
+            "id": price_id,
+            "relationships": {"appPricePoint": {
+                "data": {"type": "appPricePoints", "id": price_point_id}}},
+        }
+        if start_date:
+            price_resource["attributes"] = {"startDate": start_date}
         body = {
             "data": {
                 "type": "appPriceSchedules",
@@ -407,14 +496,7 @@ class AscClient:
                     "manualPrices": {"data": [{"type": "appPrices", "id": price_id}]},
                 },
             },
-            "included": [{
-                "type": "appPrices",
-                "id": price_id,
-                "attributes": {"startDate": start_date
-                               or _dt.datetime.now(tz=_dt.timezone.utc).date().isoformat()},
-                "relationships": {"appPricePoint": {
-                    "data": {"type": "appPricePoints", "id": price_point_id}}},
-            }],
+            "included": [price_resource],
         }
         data = await self._request("POST", "/v1/appPriceSchedules", json=body)
         return data["data"]["id"]
@@ -485,20 +567,264 @@ class AscClient:
         data = await self._request("POST", "/v2/appAvailabilities", json=body)
         return data["data"]["id"]
 
+    # ---- in-app purchases (products + prices) ------------------------------
+    # A one-time IAP: create the product (/v2/inAppPurchases), find the price point
+    # whose customerPrice matches, then POST a price schedule. Endpoints + shapes
+    # verified live against a real account. Idempotent: find-by-productId first.
+
+    @staticmethod
+    def _match_price_point(items: list, customer_price: str) -> str | None:
+        """The price-point id whose customerPrice equals `customer_price` (Decimal
+        compare so "4.99" == "4.990"). None if no tier matches — the caller must
+        never guess a price."""
+        try:
+            target = Decimal(customer_price)
+        except InvalidOperation:
+            return None
+        for it in items:
+            cp = it.get("attributes", {}).get("customerPrice")
+            try:
+                if cp is not None and Decimal(cp) == target:
+                    return it["id"]
+            except InvalidOperation:
+                continue
+        return None
+
+    async def find_in_app_purchase(self, app_id: str, product_id: str) -> str | None:
+        data = await self._request("GET", f"/v1/apps/{app_id}/inAppPurchasesV2",
+                                   params={"filter[productId]": product_id})
+        items = data.get("data", [])
+        return items[0]["id"] if items else None
+
+    async def create_in_app_purchase(self, app_id: str, name: str, product_id: str,
+                                     iap_type: str) -> str:
+        """POST /v2/inAppPurchases. iap_type is CONSUMABLE / NON_CONSUMABLE /
+        NON_RENEWING_SUBSCRIPTION."""
+        body = {"data": {"type": "inAppPurchases",
+            "attributes": {"name": name, "productId": product_id, "inAppPurchaseType": iap_type},
+            "relationships": {"app": {"data": {"type": "apps", "id": app_id}}}}}
+        data = await self._request("POST", "/v2/inAppPurchases", json=body)
+        return data["data"]["id"]
+
+    async def resolve_iap_price_point_id(self, iap_id: str, territory: str,
+                                         customer_price: str) -> str | None:
+        items, _ = await self._get_all(f"/v2/inAppPurchases/{iap_id}/pricePoints",
+                                       params={"filter[territory]": territory, "limit": 200})
+        return self._match_price_point(items, customer_price)
+
+    async def iap_has_price(self, iap_id: str) -> bool:
+        """Whether the IAP already has a manual price (idempotency guard — the POST
+        supersedes, but skipping a no-op avoids a needless write).
+
+        Reads the schedule's manualPrices, NOT the `iapPriceSchedule` to-one
+        relationship: that relationship endpoint returns empty even when a priced
+        schedule exists (verified live — it made this guard always report False and
+        re-supersede on every resume). The schedule id equals the IAP id."""
+        data = await self._get_optional(
+            f"/v1/inAppPurchasePriceSchedules/{iap_id}/manualPrices", params={"limit": "1"})
+        return bool(data and data.get("data"))
+
+    async def create_iap_price_schedule(self, iap_id: str, base_territory: str,
+                                        price_point_id: str) -> str:
+        """POST an IAP price schedule with one manual price (effective now — no
+        startDate, same rule as the app base price)."""
+        price_id = "${iap-manual-price}"
+        body = {"data": {"type": "inAppPurchasePriceSchedules",
+            "relationships": {
+                "inAppPurchase": {"data": {"type": "inAppPurchases", "id": iap_id}},
+                "baseTerritory": {"data": {"type": "territories", "id": base_territory}},
+                "manualPrices": {"data": [{"type": "inAppPurchasePrices", "id": price_id}]}}},
+            "included": [{"type": "inAppPurchasePrices", "id": price_id,
+                "relationships": {"inAppPurchasePricePoint": {
+                    "data": {"type": "inAppPurchasePricePoints", "id": price_point_id}}}}]}
+        data = await self._request("POST", "/v1/inAppPurchasePriceSchedules", json=body)
+        return data["data"]["id"]
+
+    # ---- subscriptions (group -> product -> price) -------------------------
+    # An auto-renewable subscription: a group, then a subscription with its billing
+    # period, then a price. The price uses planType UPFRONT (the plan a period-length
+    # subscription defaults to, available in all territories) and an UPFRONT price
+    # point — verified live; MONTHLY is only for installment plans on longer terms.
+
+    async def find_subscription_group(self, app_id: str, reference_name: str) -> str | None:
+        data = await self._request("GET", f"/v1/apps/{app_id}/subscriptionGroups",
+                                   params={"filter[referenceName]": reference_name})
+        items = data.get("data", [])
+        return items[0]["id"] if items else None
+
+    async def create_subscription_group(self, app_id: str, reference_name: str) -> str:
+        body = {"data": {"type": "subscriptionGroups",
+            "attributes": {"referenceName": reference_name},
+            "relationships": {"app": {"data": {"type": "apps", "id": app_id}}}}}
+        data = await self._request("POST", "/v1/subscriptionGroups", json=body)
+        return data["data"]["id"]
+
+    async def find_subscription(self, group_id: str, product_id: str) -> str | None:
+        data = await self._request("GET", f"/v1/subscriptionGroups/{group_id}/subscriptions",
+                                   params={"filter[productId]": product_id})
+        items = data.get("data", [])
+        return items[0]["id"] if items else None
+
+    async def create_subscription(self, group_id: str, name: str, product_id: str,
+                                  period: str) -> str:
+        """POST /v1/subscriptions. period is ONE_WEEK / ONE_MONTH / TWO_MONTHS /
+        THREE_MONTHS / SIX_MONTHS / ONE_YEAR."""
+        body = {"data": {"type": "subscriptions",
+            "attributes": {"name": name, "productId": product_id, "subscriptionPeriod": period},
+            "relationships": {"group": {"data": {"type": "subscriptionGroups", "id": group_id}}}}}
+        data = await self._request("POST", "/v1/subscriptions", json=body)
+        return data["data"]["id"]
+
+    async def subscription_has_availability(self, sub_id: str) -> bool:
+        data = await self._get_optional(f"/v1/subscriptions/{sub_id}/subscriptionAvailability")
+        return bool(data and data.get("data"))
+
+    async def create_subscription_availability(self, sub_id: str, territory_ids: list[str],
+                                               available_in_new_territories: bool = True) -> str:
+        """POST the subscription's territory availability. REQUIRED before pricing:
+        it is what enables the default UPFRONT plan in those territories. Verified
+        live — without it, create_subscription_price 409s (UNSUPPORTED_TERRITORY /
+        no plan availability exists)."""
+        body = {"data": {"type": "subscriptionAvailabilities",
+            "attributes": {"availableInNewTerritories": available_in_new_territories},
+            "relationships": {
+                "subscription": {"data": {"type": "subscriptions", "id": sub_id}},
+                "availableTerritories": {"data": [
+                    {"type": "territories", "id": t} for t in territory_ids]}}}}
+        data = await self._request("POST", "/v1/subscriptionAvailabilities", json=body)
+        return data["data"]["id"]
+
+    async def subscription_has_price(self, sub_id: str) -> bool:
+        """Whether the subscription already has any price set (idempotency guard)."""
+        data = await self._get_optional(f"/v1/subscriptions/{sub_id}/prices")
+        return bool(data and data.get("data"))
+
+    async def resolve_subscription_price_point_id(self, sub_id: str, territory: str,
+                                                  customer_price: str,
+                                                  plan_type: str = "UPFRONT") -> str | None:
+        items, _ = await self._get_all(
+            f"/v1/subscriptions/{sub_id}/pricePoints",
+            params={"filter[territory]": territory, "filter[planType]": plan_type, "limit": 200})
+        return self._match_price_point(items, customer_price)
+
+    async def create_subscription_price(self, sub_id: str, price_point_id: str,
+                                        plan_type: str = "UPFRONT") -> str:
+        """POST the subscription's price. planType must match the price point's plan
+        (UPFRONT for a standard period-length subscription)."""
+        body = {"data": {"type": "subscriptionPrices",
+            "attributes": {"planType": plan_type},
+            "relationships": {
+                "subscription": {"data": {"type": "subscriptions", "id": sub_id}},
+                "subscriptionPricePoint": {"data": {"type": "subscriptionPricePoints", "id": price_point_id}}}}}
+        data = await self._request("POST", "/v1/subscriptionPrices", json=body)
+        return data["data"]["id"]
+
+    # ---- app screenshots (reserve -> upload -> commit) --------------------
+    # Apple's asset upload is a 3-step dance, verified live: reserve an appScreenshot
+    # (returns uploadOperations with pre-signed URLs), PUT the bytes to each, then
+    # PATCH uploaded=true + the MD5 so Apple can verify the transfer. Screenshots
+    # live in an appScreenshotSet keyed by (version localization, display type).
+
+    async def find_or_create_screenshot_set(self, loc_id: str, display_type: str) -> str:
+        data = await self._request(
+            "GET", f"/v1/appStoreVersionLocalizations/{loc_id}/appScreenshotSets")
+        for s in data.get("data", []):
+            if s.get("attributes", {}).get("screenshotDisplayType") == display_type:
+                return s["id"]
+        body = {"data": {"type": "appScreenshotSets",
+            "attributes": {"screenshotDisplayType": display_type},
+            "relationships": {"appStoreVersionLocalization": {
+                "data": {"type": "appStoreVersionLocalizations", "id": loc_id}}}}}
+        return (await self._request("POST", "/v1/appScreenshotSets", json=body))["data"]["id"]
+
+    async def screenshot_set_count(self, set_id: str) -> int:
+        data = await self._request("GET", f"/v1/appScreenshotSets/{set_id}/appScreenshots")
+        return len(data.get("data", []))
+
+    async def upload_screenshot(self, set_id: str, file_path: str) -> str:
+        """Reserve, upload, and commit one screenshot. Returns the appScreenshot id.
+        The PUTs go to Apple's pre-signed asset URLs (absolute — not the ASC base),
+        so they use a bare client. Raises AscApiError on any failed transfer."""
+        raw = open(file_path, "rb").read()
+        checksum = hashlib.md5(raw).hexdigest()
+        reserve = {"data": {"type": "appScreenshots",
+            "attributes": {"fileName": os.path.basename(file_path), "fileSize": len(raw)},
+            "relationships": {"appScreenshotSet": {
+                "data": {"type": "appScreenshotSets", "id": set_id}}}}}
+        resp = await self._request("POST", "/v1/appScreenshots", json=reserve)
+        sid = resp["data"]["id"]
+        ops = resp["data"]["attributes"].get("uploadOperations") or []
+        async with httpx.AsyncClient(timeout=180.0) as up:
+            for op in ops:
+                headers = {x["name"]: x["value"] for x in op.get("requestHeaders", [])}
+                chunk = raw[op["offset"]:op["offset"] + op["length"]]
+                r = await up.request(op["method"], op["url"], headers=headers, content=chunk)
+                if r.status_code >= 400:
+                    raise AscApiError(r.status_code, f"screenshot PUT failed: {r.text[:200]}")
+        commit = {"data": {"type": "appScreenshots", "id": sid,
+            "attributes": {"uploaded": True, "sourceFileChecksum": checksum}}}
+        await self._request("PATCH", f"/v1/appScreenshots/{sid}", json=commit)
+        return sid
+
     # ---- review submission (behind the manual gate) -----------------------
 
+    # A submission in any of these states blocks creating another one for the
+    # same platform; READY_FOR_REVIEW is an unsubmitted draft we can reuse.
+    OPEN_SUBMISSION_STATES = frozenset({
+        "READY_FOR_REVIEW", "WAITING_FOR_REVIEW", "IN_REVIEW", "UNRESOLVED_ISSUES",
+    })
+
     async def create_review_submission(self, app_id: str, platform: str, version_id: str) -> str:
-        sub = await self._request("POST", "/v1/reviewSubmissions", json={"data": {
-            "type": "reviewSubmissions",
-            "attributes": {"platform": platform},
-            "relationships": {"app": {"data": {"type": "apps", "id": app_id}}},
-        }})
-        submission_id = sub["data"]["id"]
-        await self._request("POST", "/v1/reviewSubmissionItems", json={"data": {
-            "type": "reviewSubmissionItems",
-            "relationships": {
-                "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": submission_id}},
-                "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}},
-            },
+        """Find-or-create the open review submission, attach the version if it
+        isn't an item yet, and submit. Each step is skipped when already done,
+        so a run that died between steps (e.g. the item POST 409ing on an
+        unsubmittable version) resumes instead of colliding with its own
+        leftover draft."""
+        subs, _ = await self._get_all(f"/v1/apps/{app_id}/reviewSubmissions")
+        open_sub = next((s for s in subs
+                         if s.get("attributes", {}).get("platform") == platform
+                         and s.get("attributes", {}).get("state") in self.OPEN_SUBMISSION_STATES),
+                        None)
+        if open_sub:
+            submission_id = open_sub["id"]
+            state = open_sub["attributes"]["state"]
+            items = await self._request(
+                "GET", f"/v1/reviewSubmissions/{submission_id}/items",
+                params={"include": "appStoreVersion"})
+            attached = any(
+                ((it.get("relationships", {}).get("appStoreVersion") or {})
+                 .get("data") or {}).get("id") == version_id
+                for it in items.get("data", []))
+        else:
+            sub = await self._request("POST", "/v1/reviewSubmissions", json={"data": {
+                "type": "reviewSubmissions",
+                "attributes": {"platform": platform},
+                "relationships": {"app": {"data": {"type": "apps", "id": app_id}}},
+            }})
+            submission_id, state, attached = sub["data"]["id"], "READY_FOR_REVIEW", False
+        if state != "READY_FOR_REVIEW":
+            # In flight (WAITING_FOR_REVIEW / IN_REVIEW / UNRESOLVED_ISSUES).
+            # Containing our version: already submitted, idempotent success.
+            # Otherwise Apple won't accept a second submission — say so instead
+            # of returning a submission this version is not part of.
+            if attached:
+                return submission_id
+            raise AscApiError(409, (
+                f"review submission {submission_id} is {state} for {platform} and does "
+                f"not contain version {version_id}; Apple allows one submission at a "
+                f"time — wait for it to finish or cancel it in App Store Connect"))
+        if not attached:
+            await self._request("POST", "/v1/reviewSubmissionItems", json={"data": {
+                "type": "reviewSubmissionItems",
+                "relationships": {
+                    "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": submission_id}},
+                    "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}},
+                },
+            }})
+        # A reviewSubmission is a draft until this PATCH — without it the
+        # version never reaches App Review and --wait polls forever.
+        await self._request("PATCH", f"/v1/reviewSubmissions/{submission_id}", json={"data": {
+            "type": "reviewSubmissions", "id": submission_id,
+            "attributes": {"submitted": True},
         }})
         return submission_id

@@ -260,6 +260,9 @@ def shape_stage(submission: dict, pi: PipelineInput) -> dict:
         manual_submit=pi.deploy.manual_submit,
         skip_session=pi.deploy.skip_session,
         platform=pi.app.platform,
+        products=pi.products.model_dump(),
+        media=pi.media.model_dump(),
+        review=pi.review.model_dump(),
     )
 
 
