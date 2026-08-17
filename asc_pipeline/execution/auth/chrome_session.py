@@ -392,6 +392,27 @@ def capture(
     return len(written)
 
 
+def recover(out_path: str | Path) -> bool:
+    """Best-effort, non-interactive refresh of `out_path` from the user's own,
+    already-open Chrome. True iff a valid session was found and written; False
+    (never raises) when Chrome has no usable session either — e.g. genuinely
+    not logged in, this box isn't macOS, or Chrome isn't installed — so a
+    caller can fall through to its own clear error instead of a stack trace.
+
+    This is the single entry point orchestrator.py and push_session.py both
+    call for "try the real Chrome before asking the human to do anything" —
+    kept in one place so the two callers can never drift into different
+    behavior for the same recovery step.
+    """
+    if not out_path:
+        return False  # SessionAuth with no configured path — nowhere to write
+    try:
+        capture(out_path, prompt_if_missing=False)
+        return True
+    except SessionAuthUnavailable:
+        return False
+
+
 def _main(argv: list[str] | None = None) -> int:
     import argparse
 

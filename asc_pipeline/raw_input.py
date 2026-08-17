@@ -13,6 +13,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .validators.privacy_catalog import DATA_TYPE_NAMES, PURPOSE_NAMES
+
 ContentRights = Literal["DOES_NOT_USE_THIRD_PARTY_CONTENT", "USES_THIRD_PARTY_CONTENT"]
 Platform = Literal["IOS", "MAC_OS", "TV_OS", "VISION_OS"]
 ReleaseType = Literal["MANUAL", "AFTER_APPROVAL", "SCHEDULED"]
@@ -115,10 +117,45 @@ class PrivacyItem(BaseModel):
     used_for_tracking: bool = False
 
 
+class DataTypeUsage(BaseModel):
+    """A deterministic App Privacy declaration that bypasses Agent-2 — it uses
+    Apple's exact published data-type and purpose names and is pushed to Iris
+    verbatim. Use this (not `collected`) when the privacy label must be exact,
+    since privacy is legally load-bearing and an LLM guess is pure downside."""
+    model_config = ConfigDict(extra="forbid")
+    data_type: str                          # Apple name, e.g. "Device ID"
+    linked_to_identity: bool
+    used_for_tracking: bool = False
+    purposes: list[str] = Field(default_factory=list)  # Apple purpose names
+
+    @field_validator("data_type")
+    @classmethod
+    def _valid_data_type(cls, v: str) -> str:
+        if v not in DATA_TYPE_NAMES:
+            raise ValueError(f"data_type must be an Apple App Privacy data type, got {v!r}")
+        return v
+
+    @field_validator("purposes")
+    @classmethod
+    def _valid_purposes(cls, v: list[str]) -> list[str]:
+        bad = [p for p in v if p not in PURPOSE_NAMES]
+        if bad:
+            raise ValueError(f"unknown Apple privacy purpose(s): {bad}")
+        return v
+
+    def to_apple(self) -> dict:
+        """The camelCase shape push_session / privacy_catalog consume."""
+        return {"dataType": self.data_type, "linkedToIdentity": self.linked_to_identity,
+                "usedForTracking": self.used_for_tracking, "purposes": self.purposes}
+
+
 class PrivacyInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     collects_data: bool = False
     collected: list[PrivacyItem] = Field(default_factory=list)
+    # Deterministic override: when present, these ARE the App Privacy label pushed
+    # to Iris (Agent-2's mapping of `collected` is not used for the push).
+    data_types: list[DataTypeUsage] = Field(default_factory=list)
 
 
 class ReleaseInput(BaseModel):

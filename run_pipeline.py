@@ -44,6 +44,7 @@ from asc_pipeline.orchestrator import (
     ensure_app_stage,
     job_succeeded,
     manufacture_stage,
+    session_state_path,
     shape_stage,
     submit_stage,
 )
@@ -110,7 +111,10 @@ async def run(args: argparse.Namespace) -> int:
     cfg.validate_runtime()
     store = JobStore(cfg.job_db_path)
     asc = build_asc_client(cfg)
-    session = SessionAuth(cfg.apple_id, cfg.apple_session_state_path)  # for the deploy privacy phase
+    # Same fallback path resolve_iris_for_run uses below — a session captured
+    # once must be found here too, or PUSH_SESSION reports "no session" for a
+    # session that's actually sitting on disk at the default path.
+    session = SessionAuth(cfg.apple_id, session_state_path(cfg))  # for the deploy privacy phase
     # In-flow session step: only asks for a session if this bundle id has no app
     # record yet (i.e. it must be created). Existing apps are reused with none.
     iris = await resolve_iris_for_run(cfg, asc, pi)

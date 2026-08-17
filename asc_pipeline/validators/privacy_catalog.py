@@ -44,6 +44,73 @@ DATA_TYPE_NAMES = frozenset({
 })
 
 
+# Apple's fixed token ids for each published name. These are global constants (the
+# GET appDataUsageCategories/Purposes catalogs return entries whose `id` IS the
+# token), used verbatim by fastlane's upload_app_privacy_details_to_app_store, so
+# they are matched by name here rather than re-fetched. Irregular forms
+# ("Other User Contact Info" -> OTHER_CONTACT_INFO, "Developer's Advertising or
+# Marketing" -> DEVELOPERS_ADVERTISING) are why this is an explicit table.
+CATEGORY_IDS = {
+    "Name": "NAME", "Email Address": "EMAIL_ADDRESS", "Phone Number": "PHONE_NUMBER",
+    "Physical Address": "PHYSICAL_ADDRESS", "Other User Contact Info": "OTHER_CONTACT_INFO",
+    "Health": "HEALTH", "Fitness": "FITNESS",
+    "Payment Info": "PAYMENT_INFO", "Credit Info": "CREDIT_INFO",
+    "Other Financial Info": "OTHER_FINANCIAL_INFO",
+    "Precise Location": "PRECISE_LOCATION", "Coarse Location": "COARSE_LOCATION",
+    "Sensitive Info": "SENSITIVE_INFO", "Contacts": "CONTACTS",
+    "Emails or Text Messages": "EMAILS_OR_TEXT_MESSAGES", "Photos or Videos": "PHOTOS_OR_VIDEOS",
+    "Audio Data": "AUDIO_DATA", "Gameplay Content": "GAMEPLAY_CONTENT",
+    "Customer Support": "CUSTOMER_SUPPORT", "Other User Content": "OTHER_USER_CONTENT",
+    "Browsing History": "BROWSING_HISTORY", "Search History": "SEARCH_HISTORY",
+    "User ID": "USER_ID", "Device ID": "DEVICE_ID", "Purchase History": "PURCHASE_HISTORY",
+    "Product Interaction": "PRODUCT_INTERACTION", "Advertising Data": "ADVERTISING_DATA",
+    "Other Usage Data": "OTHER_USAGE_DATA",
+    "Crash Data": "CRASH_DATA", "Performance Data": "PERFORMANCE_DATA",
+    "Other Diagnostic Data": "OTHER_DIAGNOSTIC_DATA", "Other Data Types": "OTHER_DATA_TYPES",
+}
+
+PURPOSE_IDS = {
+    "Third-Party Advertising": "THIRD_PARTY_ADVERTISING",
+    "Developer's Advertising or Marketing": "DEVELOPERS_ADVERTISING",
+    "Analytics": "ANALYTICS", "Product Personalization": "PRODUCT_PERSONALIZATION",
+    "App Functionality": "APP_FUNCTIONALITY", "Other Purposes": "OTHER_PURPOSES",
+}
+
+# appDataUsageDataProtections token ids.
+LINKED_TO_YOU = "DATA_LINKED_TO_YOU"
+NOT_LINKED_TO_YOU = "DATA_NOT_LINKED_TO_YOU"
+USED_TO_TRACK_YOU = "DATA_USED_TO_TRACK_YOU"
+NOT_COLLECTED = "DATA_NOT_COLLECTED"
+
+# Names must have a token, or the push would silently drop a declared data type.
+assert set(CATEGORY_IDS) == set(DATA_TYPE_NAMES), "CATEGORY_IDS out of sync with DATA_TYPE_NAMES"
+assert set(PURPOSE_IDS) == set(PURPOSE_NAMES), "PURPOSE_IDS out of sync with PURPOSE_NAMES"
+
+
+def usage_records(usages: list[dict]) -> list[tuple[str | None, str | None, str | None]]:
+    """Expand Agent-2/input data usages into the (category_id, purpose_id,
+    protection_id) triples to POST as appDataUsages — one record per
+    (purpose x dataProtection) per data type, exactly like fastlane's
+    upload_app_privacy_details_to_app_store.
+
+    protections = [linked|not-linked] plus DATA_USED_TO_TRACK_YOU when tracking.
+    Empty `usages` (app collects nothing) yields a single not-collected record.
+    """
+    if not usages:
+        return [(None, None, NOT_COLLECTED)]
+    out: list[tuple[str | None, str | None, str | None]] = []
+    for u in usages:
+        category_id = CATEGORY_IDS[u["dataType"]]
+        protections = [LINKED_TO_YOU if u["linkedToIdentity"] else NOT_LINKED_TO_YOU]
+        if u["usedForTracking"]:
+            protections.append(USED_TO_TRACK_YOU)
+        purpose_ids = [PURPOSE_IDS[p] for p in u.get("purposes", [])] or [None]
+        for purpose_id in purpose_ids:
+            for protection_id in protections:
+                out.append((category_id, purpose_id, protection_id))
+    return out
+
+
 def validate_data_usages(field: str, usages) -> list[Finding]:
     if not isinstance(usages, list):
         return [Finding(field, "not_list", "dataTypes must be a list")]

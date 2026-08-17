@@ -178,10 +178,65 @@ Rules enforced at input time:
 | Rule | Why |
 |---|---|
 | `subscription_plans` present ⇒ `terms_url` and `privacy_url` required and must be real `http(s)` URLs | Apple Review Guideline 3.1.2 — a missing or `[placeholder]` link is a guaranteed rejection |
-| the disclosure is emitted only from `monetization` | Guideline 2.3.1 forbids advertising purchases the app doesn't offer |
+| the disclosure is emitted from `monetization`, or derived from `products` when `monetization` is omitted | Guideline 2.3.1 forbids advertising purchases the app doesn't offer — deriving from the real `products` guarantees a pushed purchase always carries its disclosure |
 
 `release_type` defaults to `MANUAL` — the only value that never publishes without
 a human acting.
+
+`monetization` is disclosure *text* only. To actually **create and price** the
+purchases, declare them in `products` (next section).
+
+---
+
+## 2d. Products, screenshots, App Privacy, review contact **[NOW, live-verified]**
+
+These blocks are deterministic passthrough — pushed verbatim, never invented by the
+model — and each was verified live against a real app (read back from Apple).
+
+```jsonc
+"products": {                         // PUSH-API creates + prices these (JWT)
+  "base_territory": "USA",
+  "in_app_purchases": [
+    { "name": "Remove Ads", "product_id": "com.x.removeads",
+      "type": "NON_CONSUMABLE", "price": "4.99" }   // CONSUMABLE / NON_CONSUMABLE / NON_RENEWING_SUBSCRIPTION
+  ],
+  "subscription_group": "Pro",        // required when subscriptions present
+  "subscriptions": [
+    { "name": "Pro Yearly", "product_id": "com.x.pro.yearly",
+      "period": "ONE_YEAR", "price": "49.99" }       // ONE_WEEK…ONE_YEAR
+  ]
+},
+"media": {                            // PUSH-API uploads to the primary locale
+  "screenshots": [
+    { "display_type": "APP_IPHONE_65",              // must match the image dimensions
+      "files": ["/abs/path/1.jpg", "/abs/path/2.jpg"] }
+  ]
+},
+"privacy": {
+  "data_types": [                     // PUSH-SESSION pushes these over Iris (App Privacy)
+    { "data_type": "Device ID", "linked_to_identity": true,
+      "used_for_tracking": true, "purposes": ["Third-Party Advertising"] }
+  ]
+},
+"review": {                           // PUSH-API writes appStoreReviewDetail
+  "contact_first_name": "…", "contact_last_name": "…",
+  "contact_email": "…", "contact_phone": "+1…"       // phone REQUIRED by Apple to complete the section
+}
+```
+
+- **`products`** — idempotent: find-by-`product_id` first, skip pricing when a price
+  already exists. IAP = create → price schedule. Subscription = group → subscription
+  → availability (enables the UPFRONT plan) → UPFRONT price. Price is matched to a
+  price point by exact decimal in `base_territory`.
+- **`media.screenshots`** — reserve → PUT bytes → commit (MD5); a display-type set
+  that already has screenshots is left alone. `display_type` must match the image
+  dimensions or Apple rejects on upload (e.g. `APP_IPHONE_65` = 1242×2688 / 1284×2778).
+- **`privacy.data_types`** — Apple's exact data-type and purpose names (see
+  `validators/privacy_catalog.py`). Deterministic and legally load-bearing, so it
+  overrides Agent-2's mapping of `privacy.collected` for the push. Requires
+  `deploy.skip_session: false` and a captured session.
+- **`review`** — pushed to `appStoreReviewDetail`. Apple **requires a phone number**;
+  an empty `contact_phone` leaves the Contact Information section incomplete.
 
 ---
 
@@ -341,9 +396,9 @@ release it **at most once** — ad-hoc-signed Python cannot be granted a durable
   polls your Chrome every 3s until you finish login+2FA, then continues:
 
 ```
-$ python run_pipeline.py --input examples/11-licensed-reference-no-collection.json
+$ python run_pipeline.py --input examples/01-wifi-analyzer.json
 
-App 'ds.kidsstory.com' has no record yet and will be CREATED, which needs an
+App 'ds.wifianalyzer.com' has no record yet and will be CREATED, which needs an
 App Store Connect session.
 Reading it from your Chrome — if you are not signed in to
 appstoreconnect.apple.com, you will be prompted to (up to 300s).
@@ -375,9 +430,9 @@ a clear message and no app is created (existing apps are still reused). To point
 the flow at a session file elsewhere (e.g. CI), set `APPLE_SESSION_STATE_PATH` in
 `.env`.
 
-Note: the Iris create payload is ported from a working client but not yet
-confirmed against a live Apple `201`, so the first real creation may surface a
-payload adjustment — everything up to the POST is exercised.
+Note: the Iris create payload is **live-verified** — it created a real app
+(`201`, read back on REST). The same Iris session also drives the phase-3 App
+Privacy push (below), also live-verified.
 
 `run` stops at the manual submit gate and prints the exact `submit` command with
 the job id filled in. There is no separate `manufacture`, `deploy` or `poll`
@@ -400,9 +455,12 @@ created automatically when it does not exist — that needs an App Store Connect
 session (read from your Chrome, or `APPLE_SESSION_STATE_PATH`) and a non-empty
 `app.name`; without a session, provisioning halts for a human instead of creating.
 An existing app for the input's `bundle_id` is simply reused (no session needed).
-The phase-3 privacy push runs only if `deploy.skip_session` is false; with
-`skip_session: true` (the default) it is skipped and the flow completes to the
-manual gate.
+The phase-3 App Privacy push runs only if `deploy.skip_session` is false; with
+`skip_session: true` it is skipped and the flow completes to the manual gate.
+When enabled, it pushes `privacy.data_types` over Iris (delete-all → create one
+`appDataUsage` per purpose×protection → publish) and is **live-verified** against
+a real app (read back as `DEVICE_ID`/`PERFORMANCE_DATA`/`ADVERTISING_DATA`).
+Without a captured session it halts for a human rather than sending a doomed call.
 
 ---
 
@@ -411,7 +469,8 @@ manual gate.
 | Gap | Effect | Where |
 |---|---|---|
 | Headless Iris SRP-6a / 2FA login **[PLANNED]** | App creation and phase-3 privacy both use a persisted `storageState` session. There is no headless SRP login yet, so the login itself is interactive — but on macOS the session is then captured automatically from your open Chrome ([execution/auth/chrome_session.py](asc_pipeline/execution/auth/chrome_session.py)), no manual copy step. Without a session, app creation halts for a human and the privacy phase is skipped. | [execution/auth/session.py](asc_pipeline/execution/auth/session.py) |
-| Iris `POST /iris/v1/apps` not live-verified **[MOCK]** | The create body/headers are ported from a working client and unit-tested against a mock transport, but not yet confirmed against a real Apple `201`. | [execution/iris_client.py](asc_pipeline/execution/iris_client.py) |
+| **No build upload** — the hard boundary | This pipeline is metadata-only. No App Store Connect API can upload a compiled binary; a build comes from Xcode or Transporter. A metadata-only app cannot reach "Add for Review" until a build exists. | (out of scope) |
+| Review contact needs a phone | `review.*` is pushed to `appStoreReviewDetail`, but Apple requires a phone number; `review.contact_phone` must be non-empty or the Contact Information section stays incomplete. | [execution/plan.py](asc_pipeline/execution/plan.py) |
 | `app.user_access` not applied | Recorded from input but not sent at creation (Apple's create call has no such field); needs a separate roles step to take effect. | [execution/app_provision.py](asc_pipeline/execution/app_provision.py) |
 | Multi-worker claim/lease **[PLANNED]** | Single worker only. Needs `SELECT … FOR UPDATE SKIP LOCKED` + `worker_id`/`locked_until` lease, plus a rate limiter shared across workers | [execution/jobs.py](asc_pipeline/execution/jobs.py) |
 | `_agent` does not catch `NvidiaError` | If one agent's LLM call fails at transport level, the other two agents' completed work is discarded | [generation/graph.py](asc_pipeline/generation/graph.py) |

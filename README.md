@@ -5,23 +5,29 @@ utility/productivity apps, built from LLM agents plus direct API calls. Success
 is defined as the app version reaching `appVersionState = READY_FOR_DISTRIBUTION`,
 verified by reading Apple's live record — never by an HTTP 200.
 
-> Status: **fully wired and executable end-to-end.** The complete flow
+> Status: **fully wired and live-verified against real Apple.** The complete flow
 > (validate → [manufacture ∥ provision app] → shape → deploy phases → submit →
-> poll) runs via `python -m asc_pipeline`. It has been verified end-to-end against
-> an in-memory ASC API (real orchestrator/handlers/client code). Live runs need
-> filled `.env` credentials; the app record is created automatically when missing
-> (bundle-ID registration over REST + app creation over the Iris backend using the
-> persisted session), or an existing app is reused. The Iris paths (app creation
-> and the phase-3 privacy push) need a persisted session and are not exercisable
-> headless without one — the privacy push is skippable and defaults off. See
-> [GUIDE.md](GUIDE.md).
+> poll) runs via `python -m asc_pipeline` / `run_pipeline.py`. Verified **live**
+> against App Store Connect (app id 6802196217): app creation over Iris, and over
+> REST — name/subtitle/description/keywords/promo, content-rights, age rating, base
+> price, territory availability, **in-app purchases + auto-renewable subscriptions
+> (created, made available, priced)**, **screenshot upload**, and **App Privacy data
+> types pushed over Iris and read back** (delete → create → publish). Live runs need
+> filled `.env` credentials and — for app creation and the App Privacy push — a
+> captured browser session (`skip_session: false`). See [GUIDE.md](GUIDE.md).
+>
+> Not doable by this pipeline (any metadata API): **uploading a build** — that
+> requires a compiled binary from Xcode/Transporter. So a metadata-only app cannot
+> reach "Add for Review" until a build exists, `review.contact_phone` is filled
+> (Apple requires it), and App Privacy is published.
 
 ## Architecture
 
 Two sections. Manufacture is a pure function; deploy is durable and phased.
 
 ```
-input.json  (app, concept, legal, urls, privacy, review, deploy, monetization)
+input.json  (app, concept, legal, urls, privacy, review, deploy, monetization,
+             products, media)
    │
    ▼  Input Validator  (hard-block on missing legal / DSA declarations)
    │
@@ -46,8 +52,11 @@ Submission
 SECTION 2 — DEPLOY  (Postgres-durable job, halt boundary between phases)
    │   Phase 1  VALIDATE       offline: enums (OpenAPI) + limits (Apple docs)
    │   Phase 2  PUSH-API       JWT (ES256); idempotent reconcile; 429/5xx retried
-   │                           in place, in-flight requests capped
-   │   Phase 3  PUSH-SESSION   Iris/SRP-6a; App Privacy Data Types (skippable)
+   │                           in place, in-flight requests capped. Metadata,
+   │                           pricing, review contact, IAPs + subscriptions
+   │                           (create/avail/price), screenshots.
+   │   Phase 3  PUSH-SESSION   Iris (session cookie); App Privacy data types —
+   │                           delete → create → publish (needs skip_session:false)
    ▼
 Poller waits on appVersionState == READY_FOR_DISTRIBUTION → hard manual Submit gate
 ```
@@ -67,7 +76,7 @@ is enough. LangGraph is used only for the manufacture agent graph.
 | [asc_pipeline/generation/llm/pool.py](asc_pipeline/generation/llm/pool.py) | 2-key NVIDIA pool, token buckets, 429 reroute, breaker | done, tested |
 | [asc_pipeline/generation/graph.py](asc_pipeline/generation/graph.py) | LangGraph fan-out: 2 LLM agents (Content / Privacy) + deterministic Normalizer + validators + repair + aggregate | done, tested |
 | [asc_pipeline/generation/yaml_io.py](asc_pipeline/generation/yaml_io.py) | agent **JSON** output → dict (strips ``` fences; YAML loader only as a lenient fallback — nothing in the pipeline reads or writes `.yml`) | done |
-| [asc_pipeline/validators/privacy_catalog.py](asc_pipeline/validators/privacy_catalog.py) | Apple privacy tokens (dataProtections set, token pattern) | done |
+| [asc_pipeline/validators/privacy_catalog.py](asc_pipeline/validators/privacy_catalog.py) | Apple App Privacy taxonomy — data-type/purpose names, name→token maps, dataProtections, and `usage_records()` (expands usages into the appDataUsage records to POST) | done |
 | [asc_pipeline/execution/jobs.py](asc_pipeline/execution/jobs.py) | Durable job store (SQLite now, Postgres DDL noted) | done, tested |
 | [asc_pipeline/execution/phase_runner.py](asc_pipeline/execution/phase_runner.py) | 3-phase runner, halt/resume, human-halt handling | done, tested |
 | [asc_pipeline/execution/asc_client.py](asc_pipeline/execution/asc_client.py) | ASC REST client; idempotent reconcile, 429/5xx backoff, concurrency cap, reads `appVersionState` | done, tested |
@@ -77,11 +86,12 @@ is enough. LangGraph is used only for the manufacture agent graph.
 | [asc_pipeline/generation/field_normalizer.py](asc_pipeline/generation/field_normalizer.py) | Field Normalizer — copyright / releaseType / territories / pricePoint, deterministic, replaces the former Agent-3 | done, tested |
 | [asc_pipeline/execution/plan.py](asc_pipeline/execution/plan.py) | deploy shaping into the 3 ASC resources | done |
 | [asc_pipeline/execution/handlers.py](asc_pipeline/execution/handlers.py) | phase handlers bound to the ASC client | done |
-| [asc_pipeline/execution/iris_client.py](asc_pipeline/execution/iris_client.py) | Iris backend client — `POST /iris/v1/apps` app creation (cookie auth), JSON:API body builder ported from tddworks/asc-cli | done, tested (offline) |
-| [asc_pipeline/execution/app_provision.py](asc_pipeline/execution/app_provision.py) | `ensure_app` — REST find → register bundle ID + Iris create → REST read-back; idempotent; runs concurrently with manufacture | done, tested (offline) |
+| [asc_pipeline/execution/iris_client.py](asc_pipeline/execution/iris_client.py) | Iris backend client (cookie auth) — `POST /iris/v1/apps` app creation + App Privacy data usages (list/delete/create/publish); endpoints ported from tddworks/asc-cli and fastlane spaceship | done, **live-verified** |
+| [asc_pipeline/execution/app_provision.py](asc_pipeline/execution/app_provision.py) | `ensure_app` — REST find → register bundle ID + Iris create → REST read-back; idempotent; runs concurrently with manufacture | done, **live-verified** |
+| [asc_pipeline/execution/push_session.py](asc_pipeline/execution/push_session.py) | Phase-3 App Privacy push over Iris — delete-all → create per purpose×protection → publish; session-gated | done, **live-verified** |
 | [asc_pipeline/execution/poller.py](asc_pipeline/execution/poller.py) | appVersionState poller | done |
 | [asc_pipeline/orchestrator.py](asc_pipeline/orchestrator.py) + [asc_pipeline/__main__.py](asc_pipeline/__main__.py) | stages + `python -m asc_pipeline` CLI | done |
-| [asc_pipeline/execution/auth/session.py](asc_pipeline/execution/auth/session.py) | hashcash port (done); storageState reader → `Cookie:` header; full Iris SRP-6a/2FA login | **partial** |
+| [asc_pipeline/execution/auth/session.py](asc_pipeline/execution/auth/session.py) | storageState reader → `Cookie:` header (live-verified); hashcash port; interactive SRP-6a/2FA login path | reader done; SRP login **partial** |
 | [asc_pipeline/execution/auth/chrome_session.py](asc_pipeline/execution/auth/chrome_session.py) | macOS: read + AES-decrypt the ASC session from your open Chrome's cookie store (Keychain key, 0600-cached), `itctx` 8h-expiry check, atomic storageState write — the primary session-capture path | done, tested (live Chrome 151) |
 | multi-worker claim/lease + shared rate limiter | needed before adding workers | **pending** |
 
@@ -102,14 +112,15 @@ cp .env.example .env            # then fill ASC_ISSUER_ID and the two NVIDIA_API
 python tests/run_all.py         # offline test suite
 
 # run the whole pipeline in one command:
-python run_pipeline.py --input examples/01-free-utility-ios.json --dry-run          # manufacture only, no deploy
-python run_pipeline.py --input examples/01-free-utility-ios.json                    # full flow, stops at manual submit gate
-python run_pipeline.py --input examples/01-free-utility-ios.json --submit --wait    # also submit + poll to READY_FOR_DISTRIBUTION
+python run_pipeline.py --input examples/01-wifi-analyzer.json --dry-run          # manufacture only, no deploy
+python run_pipeline.py --input examples/01-wifi-analyzer.json                    # full flow, stops at manual submit gate
+python run_pipeline.py --input examples/11-ai-browser-monetized.json --submit --wait    # IAPs+subs+screenshots+privacy, submit + poll
 ```
 
 Config details: [CONFIGURATION.md](CONFIGURATION.md). How to run each layer, the
-end-to-end flow, known gaps and troubleshooting: [GUIDE.md](GUIDE.md). Seven
-complete, validated `input.json` files: [examples/](examples/).
+end-to-end flow, known gaps and troubleshooting: [GUIDE.md](GUIDE.md). Complete,
+validated `input.json` files in [examples/](examples/) — including the full
+IAP/subscription/screenshot/privacy example `11-ai-browser-monetized.json`.
 
 ## What runs today
 
@@ -129,12 +140,20 @@ Verified **offline**, no network and no secrets — `python tests/run_all.py`
 Verified **end-to-end against an in-memory ASC API** using the real
 orchestrator, handlers and client code.
 
-**Never exercised against live Apple or live NVIDIA.** Those runs need filled
-`.env` credentials. App creation additionally needs a persisted Iris session and
-the exact `POST /iris/v1/apps` payload confirmed against a real Apple `201` (it is
-ported from a working client but not yet live-verified). Two paths remain unproven
-regardless without a session: app creation over Iris, and the phase-3 privacy push
-(interactive 2FA, skippable and off by default). See Known gaps in [GUIDE.md](GUIDE.md).
+Verified **live against real App Store Connect** (app id 6802196217), each read
+back from Apple's record — not an HTTP 200:
+
+- **Manufacture** against live NVIDIA (2 LLM agents).
+- **App creation** over Iris (`POST /iris/v1/apps`, session cookie) → `201`, read back on REST.
+- **Metadata** name/subtitle/description/keywords/promotionalText, content-rights, age rating.
+- **Pricing**: base price schedule; **IAPs** (create + price schedule); **subscriptions** (group → subscription → availability → UPFRONT price).
+- **Screenshots**: reserve → upload bytes → commit (MD5) into the display-type set.
+- **App Privacy**: data types pushed over Iris (delete-all → create per purpose×protection → publish), read back as `DEVICE_ID` / `PERFORMANCE_DATA` / `ADVERTISING_DATA`.
+
+**Not done by this pipeline:** uploading a **build** (needs Xcode/Transporter — no
+metadata API can do it). **Review contact** is pushed from `review.*`, but Apple
+requires a phone number, so `review.contact_phone` must be non-empty to complete
+that section. See Known gaps in [GUIDE.md](GUIDE.md).
 
 ## Design principles (locked)
 
@@ -147,12 +166,16 @@ regardless without a session: app creation over Iris, and the phase-3 privacy pu
   never spend a deploy-phase attempt.
 - Keyword limit is UTF-8 **bytes** (100), not characters.
 - Bundle ID is untouchable passthrough; SKU too, and it defaults to the bundle id when omitted (both are account-private identifiers, never customer-facing).
-- The in-app-purchase disclosure appended to the description is deterministic code, not an LLM field — Apple requires exact renewal terms and functional Terms/Privacy links for subscriptions (Guideline 3.1.2) and rejects metadata for purchases the app doesn't offer (2.3.1). It is emitted verbatim from the declared `monetization` block, or not at all. `whatsNew` is written only from a supplied `changelog`; `promotionalText` is always generated (the one field editable without a new build).
+- The in-app-purchase disclosure appended to the description is deterministic code, not an LLM field — Apple requires exact renewal terms and functional Terms/Privacy links for subscriptions (Guideline 3.1.2) and rejects metadata for purchases the app doesn't offer (2.3.1). It is emitted verbatim from the declared `monetization` block, or not at all. When an input declares real `products` (IAPs/subscriptions) but omits `monetization`, the disclosure is derived from those products — so a pushed purchase can never ship without its disclosure. `whatsNew` is written only from a supplied `changelog`; `promotionalText` is always generated (the one field editable without a new build).
+- App Privacy is legally load-bearing, so it is deterministic input, not an LLM guess: `privacy.data_types` (Apple's exact data-type + purpose names) is pushed verbatim over Iris and, when present, overrides Agent-2's mapping of `collected`.
 - App creation and Privacy Data Types go through the Iris backend (session-cookie
   auth); bundle-ID registration and all metadata go through the REST API (JWT).
   App creation is guarded (REST find first) and read back on REST, so a resume
   never double-creates and everything downstream stays on the JWT client.
-- `app.name` is a provisional title used only when creating a new app record; the
-  generated store name is reconciled during deploy. `app.user_access` (FULL /
-  LIMITED) is recorded but NOT sent at creation — Apple has no such field on the
-  create call; it is applied via a separate roles step.
+- `app.name` is the store name: it is used to create the app record AND pinned as
+  the `appInfoLocalization` name during deploy (the LLM does not invent a store
+  name). Apple enforces global name uniqueness, so a re-manufactured generic name
+  collides with another account (`409 DUPLICATE.DIFFERENT_ACCOUNT`); pinning to the
+  registered brand name reconciles cleanly and also removes that 409 from the
+  deploy path. `app.user_access` (FULL / LIMITED) is recorded but NOT sent at
+  creation — Apple has no such field on the create call; it is a separate roles step.

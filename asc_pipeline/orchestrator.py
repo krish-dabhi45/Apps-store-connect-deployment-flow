@@ -17,6 +17,7 @@ from pathlib import Path
 from .config import Config
 from .execution.app_provision import ensure_app
 from .execution.asc_client import AscClient
+from .execution.auth import chrome_session
 from .execution.auth.jwt_token import JWTConfig, TokenProvider
 from .execution.auth.session import SessionAuth, SessionAuthUnavailable
 from .execution.iris_client import IrisClient
@@ -31,6 +32,18 @@ from .generation.llm.pool import KeyPool
 from .halt import PipelineHalt
 from .input_validator import to_concept
 from .raw_input import PipelineInput
+
+
+# Used whenever APPLE_SESSION_STATE_PATH is unset in .env, so a session
+# captured once is found by every caller that needs it — resolve_iris_for_run
+# (app creation) and the PUSH_SESSION deploy phase (App Privacy) must resolve
+# to the SAME path, or a real session on disk silently looks missing to one
+# of them.
+DEFAULT_SESSION_STATE_PATH = "secrets/asc_iris_session.json"
+
+
+def session_state_path(cfg: Config) -> str:
+    return cfg.apple_session_state_path or DEFAULT_SESSION_STATE_PATH
 
 
 def build_llm_client(cfg: Config) -> NvidiaClient:
@@ -66,8 +79,6 @@ def session_freshness(session: SessionAuth) -> tuple[bool, str | None]:
     chrome_session.session_status (the itctx-expiry check) so a stale file is
     rejected here instead of blowing up later as a 401 from iris.create_app.
     """
-    from .execution.auth import chrome_session
-
     try:
         path = session.ensure_authenticated()          # raises if no file
     except SessionAuthUnavailable as e:
@@ -99,15 +110,21 @@ async def resolve_iris_for_run(cfg: Config, asc: AscClient, pi: PipelineInput) -
     """The in-flow Iris session step, run as part of an E2E deploy — never a
     separate command.
 
-    An existing app is reused with no session, so this only acts when the app must
-    actually be created (its bundle id has no app record yet). Resolution order:
+    An existing app whose input has skip_session:true is reused with no session —
+    nothing downstream will touch Iris, so there is nothing to capture for.
+    Otherwise (a new app, or an existing app whose PUSH_SESSION phase will run)
+    a live session is resolved in this order:
 
       1. a still-valid session already saved on disk → use it;
-      2. else refresh silently from the dedicated Chrome profile's ~30-day Apple
-         device trust (no human, no 2FA) — this is the normal steady state;
-      3. else (never logged in, or trust lapsed after ~30 days) open the dedicated
+      2. else read directly from the user's own, already-open Chrome (no new
+         browser window, no interactive wait — works immediately whenever
+         they're already logged in to appstoreconnect.apple.com);
+      3. else refresh silently from the dedicated Chrome profile's ~30-day Apple
+         device trust (no human, no 2FA) — the fallback once (2) can't find
+         anything, e.g. non-macOS or Chrome not installed;
+      4. else (never logged in, or trust lapsed after ~30 days) open the dedicated
          profile for ONE interactive 2FA login that re-establishes the trust;
-      4. else paste a Cookie header (headless box / non-macOS / capture disabled).
+      5. else paste a Cookie header (headless box / non-macOS / capture disabled).
 
     So the human signs in about once a month, not every ~8 hours. Returns the
     client, or None (a valid session on disk is handled by the caller; a
@@ -115,7 +132,7 @@ async def resolve_iris_for_run(cfg: Config, asc: AscClient, pi: PipelineInput) -
     """
     # One path for both read and write, so a session captured once is reused
     # automatically by later runs — no .env setup and no separate command.
-    path = cfg.apple_session_state_path or "secrets/asc_iris_session.json"
+    path = session_state_path(cfg)
     session = SessionAuth(cfg.apple_id, path)
     fresh, reason = session_freshness(session)
     if fresh:
@@ -124,8 +141,21 @@ async def resolve_iris_for_run(cfg: Config, asc: AscClient, pi: PipelineInput) -
         # A file exists but is stale/expired — say so, then re-capture below.
         print(f"saved App Store Connect session is not usable ({reason}); "
               f"re-capturing", file=sys.stderr)
-    if await asc.find_app_id(pi.app.bundle_id) is not None:
-        return None                            # app exists → reused, no session needed
+    if pi.deploy.skip_session and await asc.find_app_id(pi.app.bundle_id) is not None:
+        # app exists and PUSH_SESSION won't run -> genuinely no session needed.
+        # An existing app whose input still wants the privacy phase (skip_session
+        # False) falls through to capture below — app creation is not the only
+        # caller that needs a live session; App Privacy does too.
+        return None
+
+    # Fastest, least disruptive recovery: read straight from the user's own,
+    # already-open Chrome (Keychain-decrypted, on disk) — no new browser
+    # window, no interactive wait, succeeds immediately whenever they're
+    # already logged in. This is a blocking subprocess+SQLite read, so it runs
+    # off the event loop.
+    if await asyncio.to_thread(chrome_session.recover, path):
+        print("recovered session directly from your open Chrome", file=sys.stderr)
+        return build_iris_client(session)
 
     if cfg.apple_session_capture:
         # 30-day device-trust path FIRST: if the dedicated profile is still
@@ -263,6 +293,7 @@ def shape_stage(submission: dict, pi: PipelineInput) -> dict:
         products=pi.products.model_dump(),
         media=pi.media.model_dump(),
         review=pi.review.model_dump(),
+        privacy_data_types=[d.to_apple() for d in pi.privacy.data_types] or None,
     )
 
 

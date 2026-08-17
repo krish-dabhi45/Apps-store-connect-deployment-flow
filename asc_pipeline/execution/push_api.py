@@ -193,7 +193,9 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
 
     # Screenshots — uploaded AFTER version_branch so the primary-locale version
     # localization exists. Idempotent: skip a display-type set that already has
-    # screenshots, so a resume never re-uploads.
+    # screenshots, so a resume never re-uploads a set that succeeded. A set
+    # where every screenshot FAILED processing (e.g. wrong pixel dimensions) is
+    # cleared first so the resume actually retries instead of skipping forever.
     shots = (plan.get("media") or {}).get("screenshots") or []
     if any(s.get("files") for s in shots):
         primary_locale = next(iter(plan.get("version_localizations") or {}), None)
@@ -204,6 +206,7 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
                 if not s.get("files"):
                     continue
                 set_id = await client.find_or_create_screenshot_set(loc_id, s["display_type"])
+                await client.clear_failed_screenshots(set_id)
                 if await client.screenshot_set_count(set_id) == 0:
                     for f in s["files"]:
                         await client.upload_screenshot(set_id, f)

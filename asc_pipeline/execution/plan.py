@@ -50,6 +50,7 @@ def to_deploy_plan(
     products: dict | None = None,
     media: dict | None = None,
     review: dict | None = None,
+    privacy_data_types: list | None = None,
 ) -> dict:
     app_info_localizations: dict[str, dict] = {}
     version_localizations: dict[str, dict] = {}
@@ -88,8 +89,10 @@ def to_deploy_plan(
         # as appStoreReviewDetails attributes (pushed in push_api.version_branch).
         "review_details": _review_details(review or {}, submission.get("reviewNotes", "")),
         "age_rating": submission.get("ageRating", {}),
-        # Agent-2 output — mapped to Iris tokens and pushed in the session phase.
-        "privacy_usages": submission.get("privacyUsages", []),
+        # App Privacy pushed in the session phase. Deterministic input `data_types`
+        # (already Apple-shaped) win over Agent-2's mapping of `collected` — privacy
+        # is legally load-bearing, so an explicit declaration is authoritative.
+        "privacy_usages": privacy_data_types or submission.get("privacyUsages", []),
         # Agent-3 output.
         "release_type": submission.get("releaseType", "MANUAL"),
         "scheduled_release_date": submission.get("scheduledReleaseDate"),

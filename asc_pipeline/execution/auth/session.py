@@ -55,6 +55,13 @@ class SessionAuth:
         self._apple_id = apple_id
         self._storage_state_path = storage_state_path
 
+    @property
+    def state_path(self) -> str | None:
+        """The storageState path this session reads/writes — the same path a
+        recovery helper (e.g. chrome_session.capture) must target to refresh
+        what cookie_header() reads next."""
+        return self._storage_state_path
+
     def ensure_authenticated(self) -> str:
         """Return the storageState path if a valid persisted session exists,
         else raise — an interactive 2FA login is required and cannot run headless."""

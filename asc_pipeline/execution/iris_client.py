@@ -168,3 +168,65 @@ class IrisClient:
         if r.status_code >= 400:
             raise IrisApiError(r.status_code, r.text)
         return r.json()["data"]["id"]
+
+    # ---- App Privacy (data usages) ----------------------------------------
+    # There is NO public REST endpoint for App Privacy (the vendored 4.4.1 spec has
+    # none; GET /v1/apps/{id}/appDataUsages 404s "relationship does not exist"), so
+    # the nutrition label is set here on Iris. Endpoints + JSON:API shapes are ported
+    # from fastlane's spaceship (tunes.rb / upload_app_privacy_details_to_app_store):
+    #   GET    /apps/{id}/dataUsages                 -> existing records (paged)
+    #   DELETE /appDataUsages/{id}                   -> remove one
+    #   POST   /appDataUsages                        -> app + category + purpose + dataProtection
+    #   GET    /apps/{id}/dataUsagePublishState      -> {id, published}
+    #   PATCH  /appDataUsagesPublishState/{id}       -> {published: true}
+
+    async def _iris(self, method: str, path: str, *, json: dict | None = None,
+                    params: dict | None = None) -> dict:
+        r = await self._http.request(method, path, headers=self._headers(),
+                                     json=json, params=params)
+        if r.status_code >= 400:
+            raise IrisApiError(r.status_code, r.text)
+        return r.json() if r.content else {}
+
+    async def list_data_usage_ids(self, app_id: str) -> list[str]:
+        """All existing appDataUsage record ids for the app, following pagination."""
+        ids: list[str] = []
+        path: str | None = f"/apps/{app_id}/dataUsages"
+        params: dict | None = {"limit": 200}
+        while path:
+            data = await self._iris("GET", path, params=params)
+            ids += [d["id"] for d in data.get("data", [])]
+            path = data.get("links", {}).get("next")
+            params = None  # `next` is an absolute URL carrying its own query
+        return ids
+
+    async def delete_data_usage(self, usage_id: str) -> None:
+        await self._iris("DELETE", f"/appDataUsages/{usage_id}")
+
+    async def create_data_usage(self, app_id: str, category_id: str | None,
+                                purpose_id: str | None, protection_id: str | None) -> str:
+        """POST one appDataUsage. Only the non-None relationships are sent (a
+        not-collected record has just dataProtection; a purpose/protection record
+        carries category too)."""
+        rels: dict = {"app": {"data": {"type": "apps", "id": app_id}}}
+        if category_id:
+            rels["category"] = {"data": {"type": "appDataUsageCategories", "id": category_id}}
+        if purpose_id:
+            rels["purpose"] = {"data": {"type": "appDataUsagePurposes", "id": purpose_id}}
+        if protection_id:
+            rels["dataProtection"] = {"data": {"type": "appDataUsageDataProtections", "id": protection_id}}
+        body = {"data": {"type": "appDataUsages", "relationships": rels}}
+        data = await self._iris("POST", "/appDataUsages", json=body)
+        return data["data"]["id"]
+
+    async def data_usage_publish_state(self, app_id: str) -> tuple[str, bool]:
+        """(publish_state_id, published) for the app's privacy publish state."""
+        data = await self._iris("GET", f"/apps/{app_id}/dataUsagePublishState")
+        d = data["data"]
+        return d["id"], bool(d.get("attributes", {}).get("published"))
+
+    async def set_data_usage_published(self, publish_state_id: str,
+                                       published: bool = True) -> None:
+        body = {"data": {"type": "appDataUsagesPublishState", "id": publish_state_id,
+                         "attributes": {"published": published}}}
+        await self._iris("PATCH", f"/appDataUsagesPublishState/{publish_state_id}", json=body)

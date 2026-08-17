@@ -741,6 +741,19 @@ class AscClient:
         data = await self._request("GET", f"/v1/appScreenshotSets/{set_id}/appScreenshots")
         return len(data.get("data", []))
 
+    async def clear_failed_screenshots(self, set_id: str) -> int:
+        """Delete any screenshot in `set_id` whose asset processing FAILED (e.g.
+        wrong pixel dimensions) so a resume re-uploads instead of skipping
+        forever — screenshot_set_count() counts FAILED entries too, and nothing
+        else in this pipeline ever removes a dead upload. Returns the number
+        deleted."""
+        data = await self._request("GET", f"/v1/appScreenshotSets/{set_id}/appScreenshots")
+        failed = [s["id"] for s in data.get("data", [])
+                  if s.get("attributes", {}).get("assetDeliveryState", {}).get("state") == "FAILED"]
+        for sid in failed:
+            await self._request("DELETE", f"/v1/appScreenshots/{sid}")
+        return len(failed)
+
     async def upload_screenshot(self, set_id: str, file_path: str) -> str:
         """Reserve, upload, and commit one screenshot. Returns the appScreenshot id.
         The PUTs go to Apple's pre-signed asset URLs (absolute — not the ASC base),
