@@ -12,11 +12,16 @@ path untested · **[PLANNED]** not implemented.
 ## 0. One-time setup **[NOW]**
 
 ```bash
-cd /home/beetonz/Research/Apps-store-deployement
+cd /Users/mach/Research/Apps-store-connect-deployment-flow
 python3 -m venv .appstore
 source .appstore/bin/activate
 pip install -r requirements.txt
 ```
+
+The last three entries in `requirements.txt` (`fastapi`, `uvicorn`, `Jinja2`) are
+used only by the web form in [section 6](#6-web-dashboard-now-live-verified).
+Nothing in `asc_pipeline/` or `run_pipeline.py` imports them, so they are inert
+if you only use the CLI — installing the file as-is is fine either way.
 
 Then create the local secrets file and fill it (see [CONFIGURATION.md](CONFIGURATION.md)):
 
@@ -333,14 +338,14 @@ python run_pipeline.py --input examples/11-ai-browser-monetized.json --dry-run
 #    created here (you are prompted once, inline, for a session — see below).
 python run_pipeline.py --input examples/11-ai-browser-monetized.json
 
-# 3. SUBMIT — after you review in App Store Connect, submit for review + poll:
+# 3. SUBMIT — after you review in App Store Connect, submit for review (then STOP: UNDER REVIEW):
 python run_pipeline.py --input examples/11-ai-browser-monetized.json --submit --wait
 #    add --yes to skip the interactive "type yes" confirmation.
 ```
 
 **For execution (not testing), one command does everything** — create the app,
-push metadata, submit to App Review, and poll to READY, with no gate and no
-prompts:
+push metadata, submit to App Review, then STOP at UNDER REVIEW, with no gate and
+no prompts:
 
 ```bash
 python run_pipeline.py --input examples/11-ai-browser-monetized.json --full
@@ -370,7 +375,7 @@ The four `run_pipeline.py` flags:
 ```bash
 python run_pipeline.py --input <file>                    # validate + manufacture -> deploy, stop at submit gate
 python run_pipeline.py --input <file> --dry-run          # manufacture only, no Apple contact
-python run_pipeline.py --input <file> --submit --wait    # also submit (asks to confirm) + poll to READY
+python run_pipeline.py --input <file> --submit --wait    # also submit (asks to confirm), then stop UNDER REVIEW (--wait = wait for build processing first)
 python run_pipeline.py --input <file> --submit --yes --wait   # non-interactive submit
 ```
 
@@ -380,7 +385,7 @@ The module CLI exposes these subcommands (`python -m asc_pipeline --help`):
 python -m asc_pipeline validate-input --input examples/01-wifi-analyzer.json   # check input.json, run nothing
 python -m asc_pipeline run --input examples/01-wifi-analyzer.json              # validate -> manufacture -> deploy
 python -m asc_pipeline run --input examples/01-wifi-analyzer.json --dry-run    # manufacture + shape only, prints the Submission
-python -m asc_pipeline submit --job <job-id> --wait                # create the review submission, poll to READY
+python -m asc_pipeline submit --job <job-id> --wait                # create the review submission, then stop UNDER REVIEW (--wait = wait for build processing first)
 python -m asc_pipeline import-console --input <console.json> --out input.json     # convert a console-shaped doc
 ```
 
@@ -446,7 +451,9 @@ Privacy push (below), also live-verified.
 
 `run` stops at the manual submit gate and prints the exact `submit` command with
 the job id filled in. There is no separate `manufacture`, `deploy` or `poll`
-subcommand — `run --dry-run` covers manufacture, and polling is `submit --wait`.
+subcommand — `run --dry-run` covers manufacture, and `submit` creates the review
+submission (`--wait` first waits for the build to finish processing, then stops
+once the app is UNDER REVIEW).
 
 Exit codes: `0` ok · `2` input blocked · `3` manufacture halt · `4` deploy
 halt/failure · `5` other error.
@@ -457,8 +464,8 @@ What happens, in order:
 2. **Manufacture ∥ Provision app (concurrent)** — manufacture runs two LLM agents plus the deterministic Field Normalizer, each validated and repaired on failure; at the same time `ensure_app` finds the app by `bundle_id` and, if it does not exist, registers the bundle ID (REST) and creates the app on the Iris backend, then reads it back on REST. The two share no data, so provisioning hides under LLM latency — for an existing app it is a single overlapped GET. The resolved app id is seeded into the job so the deploy phase skips its own lookup.
 3. **Deploy shaping** — splits fields across three ASC resources (AppInfoLocalization / AppStoreVersionLocalization / AppStoreVersion); `bundle_id` and SKU pass through untouched.
 4. **Deploy phases** — VALIDATE → PUSH-API (JWT, reconcile; uses the pre-resolved app id) → PUSH-SESSION (Iris), each durable and resumable.
-5. **Poll** `appVersionState` until `READY_FOR_DISTRIBUTION`.
-6. **Stop at the manual Submit gate** — `run` never auto-submits. It prints the `submit` command to run after you review in App Store Connect.
+5. **Stop at the manual Submit gate** — `run` never auto-submits. It prints the `submit` command to run after you review in App Store Connect.
+6. **Submit → UNDER REVIEW** — `--submit` (or the `submit` subcommand) creates the review submission and STOPS with a success banner: the version is now `WAITING_FOR_REVIEW`. Apple's review (approval → live, a few days to ~2-3 weeks) is not waited on; `--wait` only waits for the build to finish processing before submitting.
 
 Live prerequisites: a filled `.env` (issuer id + NVIDIA keys). The app record is
 created automatically when it does not exist — that needs an App Store Connect
@@ -477,6 +484,157 @@ Without a captured session it halts for a human rather than sending a doomed cal
 
 ---
 
+## 6. Web dashboard **[NOW, live-verified]**
+
+A browser form that composes `input.json`, validates it, and launches
+`run_pipeline.py`. It is a thin layer over section 5 — same contract, same
+validator, same command. Live-verified: a form submission created a real app
+record (`POST /v1/bundleIds` → `201`, `POST /iris/v1/apps` → `201`).
+
+```bash
+pip install -r requirements.txt          # includes fastapi, uvicorn, Jinja2
+uvicorn dashboard.server:app --port 8787 # run from the repo root, not dashboard/
+# open http://127.0.0.1:8787
+```
+
+Run it from the repo root: the server resolves `.env`, `run_pipeline.py` and
+`asc_pipeline` relative to the repo, and launches the pipeline with the repo as
+its working directory.
+
+### The flow
+
+**1 — Fill the form, or paste an existing input.** Every `input.json` section has
+a field: app identity, concept, legal declarations, URLs, privacy, review
+contact, release/availability/price, monetization, products, screenshots, deploy
+options. Repeating blocks (features, IAPs, subscriptions, screenshot sets) are
+add/remove rows. Format checks (version pattern, alpha-3 territories, `\d+\.\d{2}`
+prices, http(s) URLs) run as you type.
+
+To start from an existing file, paste it into **Import / export JSON** and hit
+**Load into form**. The confirmation names the app, the count of values loaded,
+and the row counts — e.g. `67 values across 13 sections · 5 features, 1 in-app
+purchase, 3 subscriptions, 5 screenshots`. Nothing is validated or started at
+this point. **Show current JSON** prints what the form would submit, so you can
+save it back to `examples/`.
+
+**2 — Validate.** Sends the composed document to `POST /api/validate`, which runs
+it through the pipeline's own gate — `PipelineInput.model_validate` then
+`validate_input()` from [asc_pipeline/input_validator.py](asc_pipeline/input_validator.py).
+No validation logic is reimplemented in the dashboard, so a document that passes
+here cannot be rejected at input by `run_pipeline.py`.
+
+- **Pass** → a confirmation naming the app, how many values were checked, and
+  both gates by name. Nothing is sent to Apple; no process starts.
+- **Fail** → a list of the exact field paths and messages, and every failing
+  input turns red in the form with the message beside it. Pydantic locations map
+  to form fields including inside rows, so `products.subscriptions.0.price`
+  highlights that row's price box. Schema errors short-circuit the semantic gate,
+  exactly as the pipeline orders them — fix the schema errors and re-validate to
+  see any semantic blocks (unconfirmed DSA, missing subscription Terms/Privacy
+  URLs).
+
+**3 — Validate & Deploy.** `POST /api/submit`, which:
+
+1. **Re-validates server-side.** The browser is never trusted. Invalid → `422`,
+   errors shown per-field, no Apple contact, no process.
+2. **Asks App Store Connect where this app already is** — `assess_progress()`
+   over the JWT API, the same call section 5 makes. Reports one of `FRESH` (no
+   app record), `DEPLOY` (app exists, version editable), `SUBMIT` (version
+   `READY_FOR_REVIEW`), `DONE`. On `DONE` it stops and says so — nothing is
+   launched, because the version is already submitted or live. Skipped for dry
+   runs, which never contact Apple.
+3. **Writes the input and launches the pipeline** as a background process:
+   `python run_pipeline.py --input dashboard/runs/<run-id>-input.json <mode flags>`.
+
+The confirmation shows the validation result, the ASC answer, the mode, the
+**PID**, the run id, and the literal command executed.
+
+**Mode** (selector next to the button) sets the flags:
+
+| Mode | Flags | Does |
+|---|---|---|
+| **Full** (default) | `--full` | validate → deploy → **submit to App Review**, no gate, no prompt |
+| Deploy only | *(none)* | validate → deploy, stops at the manual submit gate |
+| Dry run | `--dry-run` | manufacture + shape only, no Apple contact |
+
+> ⚠️ **Full is the default.** One click takes an app from form to App Review
+> submission. Pick **Dry run** first for anything you have not run before.
+
+**4 — Watch the run.** The Deployment run panel polls `GET /api/runs/{id}` every
+2s and shows the process state, PID, elapsed time, the command, and:
+
+- **A six-step stage tracker** — Input validated → ASC checked → Content
+  manufactured → Submission stored → Deployed → Submitted to App Review. Each
+  step lights only when the pipeline's own log line for it appears
+  (`input valid:`, `manufacture ok:`, `deploy ok:`, `review submission created:`),
+  so it reports what the process actually did.
+- **Extracted failure lines** — on a non-zero exit the `HALT` / `BLOCKED` /
+  `ERROR` lines are pulled out of the log into their own box. The exit code is
+  named, not printed raw: `2` input blocked · `3` manufacture halt · `4` deploy
+  not done · `5` error.
+- **The live log tail** (last 300 lines), auto-scrolling unless you scroll up.
+
+Every run leaves three files in `dashboard/runs/`: `<id>-input.json` (exactly what
+was validated and passed to the pipeline), `<id>.log` (full stdout+stderr), and
+`<id>-meta.json` (PID, mode, command, timestamps). The folder is a local audit
+trail and is gitignored. Delete files there freely to clear history — nothing
+reads them except the status endpoint.
+
+### Prerequisite: have a live session before you deploy a NEW app
+
+**This is the one thing to get right.** When an app record does not exist yet, the
+pipeline needs an App Store Connect session to create it (section 5). Launched
+from the dashboard the pipeline has **no stdin**, so it cannot ask you to paste a
+`Cookie:` header — it takes the empty answer and halts:
+
+```
+ERROR run_pipeline: PROVISION HALT: no app exists for bundleId '…' and app
+creation was skipped (no App Store Connect session provided).
+```
+
+The run panel surfaces that line, but the run is wasted. Before deploying a new
+app, make sure one of these is true:
+
+- you are signed in to `appstoreconnect.apple.com` in Chrome (the run reads it
+  automatically — this is the normal case, and it is what made the live-verified
+  run work), or
+- a session captured in the last ~8h exists at `secrets/asc_iris_session.json`, or
+- `APPLE_SESSION_STATE_PATH` in `.env` points at a valid session file.
+
+Check and pre-capture out of band:
+
+```bash
+python -m asc_pipeline.execution.auth.chrome_session --check
+python -m asc_pipeline.execution.auth.chrome_session -o secrets/asc_iris_session.json
+```
+
+Apps that **already exist** need no session, and neither does `--dry-run`.
+
+### Endpoints
+
+| Endpoint | Does |
+|---|---|
+| `GET /` | the form |
+| `POST /api/validate` | `{input}` → `{ok, errors:[{field, message}]}`. Validation only; contacts nothing. |
+| `POST /api/submit` | `{input, mode}` → re-validate, ASC check, launch. `422` invalid · `502` ASC credentials/lookup failed. |
+| `GET /api/runs/{id}` | process state, exit code, elapsed, log tail |
+| `GET /api/runs` | the 20 most recent runs |
+
+Interactive API docs are at `/docs` (FastAPI), useful for driving a deployment
+without the form.
+
+### Limits
+
+- **One machine, no auth.** It binds `127.0.0.1` and anyone who can reach the port
+  can submit an app to App Review. Do not expose it without putting auth in front.
+- **No interactive prompts.** Covered above: the launched pipeline cannot be
+  answered. Sessions must exist beforehand.
+- **Server restart loses live polling.** Run metadata is on disk so history
+  survives, but a run launched before the restart is no longer a child process;
+  its status falls back to a PID liveness check.
+
+---
+
 ## Known gaps
 
 | Gap | Effect | Where |
@@ -485,6 +643,7 @@ Without a captured session it halts for a human rather than sending a doomed cal
 | **No build upload** — the hard boundary | This pipeline is metadata-only. No App Store Connect API can upload a compiled binary; a build comes from Xcode or Transporter. A metadata-only app cannot reach "Add for Review" until a build exists. | (out of scope) |
 | Review contact needs a phone | `review.*` is pushed to `appStoreReviewDetail`, but Apple requires a phone number; `review.contact_phone` must be non-empty or the Contact Information section stays incomplete. | [execution/plan.py](asc_pipeline/execution/plan.py) |
 | `app.user_access` not applied | Recorded from input but not sent at creation (Apple's create call has no such field); needs a separate roles step to take effect. | [execution/app_provision.py](asc_pipeline/execution/app_provision.py) |
+| `app.name` sent unsanitised as the bundle ID name | Creating a **new** app registers the bundle ID with `app.name` verbatim as the bundleId `name` attribute. Apple restricts that attribute to letters, numbers and spaces, so a name containing `&`, `:`, `-` etc. fails the whole run with `ASC API 409: The attribute 'name' is invalid`. Observed across real runs: `'Cadenzo Tuner & Metronome'` and `'Cadenzo AI Tuner & Metronome'` were both rejected, while `'Trailyn Hike Tracker'` registered `201` — the `&` is the only difference. The app's *store* name is reconciled separately during deploy and is unaffected, so only the bundle-ID label needs stripping. | [execution/app_provision.py:85](asc_pipeline/execution/app_provision.py#L85) |
 | Multi-worker claim/lease **[PLANNED]** | Single worker only. Needs `SELECT … FOR UPDATE SKIP LOCKED` + `worker_id`/`locked_until` lease, plus a rate limiter shared across workers | [execution/jobs.py](asc_pipeline/execution/jobs.py) |
 | `_agent` does not catch `NvidiaError` | If one agent's LLM call fails at transport level, the other two agents' completed work is discarded | [generation/graph.py](asc_pipeline/generation/graph.py) |
 
@@ -503,3 +662,7 @@ claim/lease work must land before you run more than one.
 | Deploy slow, many `429`s from Apple | fan-out too wide for your account | lower `ASC_MAX_CONCURRENCY` |
 | Job `FAILED` with an `AscApiError` `5xx` | Apple-side outage outlasted the retries | raise `ASC_MAX_RETRIES`, then resume — the job resumes at the failed phase |
 | `ReconcileError: read-back mismatch` | Apple silently coerced or rejected a value | inspect the reported `(desired, actual)` pair; set `verify=True` on the reconcile call to force a full re-read |
+| `ASC API 409: The attribute 'name' is invalid` | creating a new app: `app.name` contains a character Apple bars from a bundle-ID name (`&`, `:`, …) | use letters, numbers and spaces in `app.name` — see Known gaps |
+| `PROVISION HALT: … app creation was skipped` **from the dashboard** | new app, and no session was available; the launched pipeline has no stdin, so it could not ask for a `Cookie:` header | sign in to appstoreconnect.apple.com in Chrome (or pre-capture a session), then re-deploy — see [section 6](#6-web-dashboard-now-live-verified) |
+| Dashboard: `ASC credentials not usable` on deploy | `.env` unreadable from the server's working directory, or `ASC_P8_PATH` wrong | start uvicorn from the repo root; verify with `python -c "from asc_pipeline.config import load_config; load_config().validate_runtime()"` |
+| `python-dotenv could not parse statement starting at line N` | a malformed line in `.env` (usually an unquoted value containing `#` or spaces) | quote the value; the warning is harmless if the vars still load, but check `load_config().redacted()` |

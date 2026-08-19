@@ -2,12 +2,15 @@
 
 Automated App Store Connect metadata generation and submission for iOS
 utility/productivity apps, built from LLM agents plus direct API calls. Success
-is defined as the app version reaching `appVersionState = READY_FOR_DISTRIBUTION`,
-verified by reading Apple's live record — never by an HTTP 200.
+is defined as the app version being **submitted to App Review** (`appVersionState`
+entering `WAITING_FOR_REVIEW`), verified by reading Apple's live record — never by
+an HTTP 200. Apple's review itself (approval → live, days to ~2-3 weeks) is out of
+the tool's hands, so the run stops the moment the app is UNDER REVIEW rather than
+blocking on it.
 
 > Status: **fully wired and live-verified against real Apple.** The complete flow
 > (validate → [manufacture ∥ provision app] → shape → deploy phases → submit →
-> poll) runs via `python -m asc_pipeline` / `run_pipeline.py`. Verified **live**
+> stop at UNDER REVIEW) runs via `python -m asc_pipeline` / `run_pipeline.py`. Verified **live**
 > against App Store Connect (app id 6802196217): app creation over Iris, and over
 > REST — name/subtitle/description/keywords/promo, content-rights, age rating, base
 > price, territory availability, **in-app purchases + auto-renewable subscriptions
@@ -60,7 +63,8 @@ SECTION 2 — DEPLOY  (Postgres-durable job, halt boundary between phases)
    │   Phase 3  PUSH-SESSION   Iris (session cookie); App Privacy data types —
    │                           delete → create → publish (runs by default; skip_session:true opts out)
    ▼
-Poller waits on appVersionState == READY_FOR_DISTRIBUTION → hard manual Submit gate
+Hard manual Submit gate → create review submission → STOP: version UNDER REVIEW
+(appVersionState = WAITING_FOR_REVIEW). Apple's review (approval → live) is not waited on.
 ```
 
 Orchestration is a Postgres/SQLite job table + an async state machine, **not
@@ -95,6 +99,7 @@ is enough. LangGraph is used only for the manufacture agent graph.
 | [asc_pipeline/orchestrator.py](asc_pipeline/orchestrator.py) + [asc_pipeline/__main__.py](asc_pipeline/__main__.py) | stages + `python -m asc_pipeline` CLI | done |
 | [asc_pipeline/execution/auth/session.py](asc_pipeline/execution/auth/session.py) | storageState reader → `Cookie:` header (live-verified); hashcash port; interactive SRP-6a/2FA login path | reader done; SRP login **partial** |
 | [asc_pipeline/execution/auth/chrome_session.py](asc_pipeline/execution/auth/chrome_session.py) | macOS: read + AES-decrypt the ASC session from your open Chrome's cookie store (Keychain key, 0600-cached), `itctx` 8h-expiry check, atomic storageState write — the primary session-capture path | done, tested (live Chrome 151) |
+| [dashboard/server.py](dashboard/server.py) | Web form over the pipeline — validates via the same `PipelineInput` + `validate_input()` gate, checks ASC for the app, launches `run_pipeline.py` and streams its stages/log | done, **live-verified** |
 | multi-worker claim/lease + shared rate limiter | needed before adding workers | **pending** |
 
 ## Ground truth
@@ -116,7 +121,10 @@ python tests/run_all.py         # offline test suite
 # run the whole pipeline in one command:
 python run_pipeline.py --input examples/01-wifi-analyzer.json --dry-run          # manufacture only, no deploy
 python run_pipeline.py --input examples/01-wifi-analyzer.json                    # full flow, stops at manual submit gate
-python run_pipeline.py --input examples/11-ai-browser-monetized.json --submit --wait    # IAPs+subs+screenshots+privacy, submit + poll
+python run_pipeline.py --input examples/11-ai-browser-monetized.json --submit --wait    # IAPs+subs+screenshots+privacy, submit → stops UNDER REVIEW (--wait = wait for build processing first)
+
+# or drive it from the browser form (compose + validate + deploy):
+uvicorn dashboard.server:app --port 8787        # from the repo root, then open http://127.0.0.1:8787
 ```
 
 Config details: [CONFIGURATION.md](CONFIGURATION.md). How to run each layer, the

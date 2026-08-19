@@ -1,0 +1,593 @@
+/* Form <-> input.json wiring. The server is the authority (same Pydantic contract
+   as the pipeline); everything here is instant feedback + faithful JSON building. */
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => [...document.querySelectorAll(sel)];
+const q = (df) =>
+  document.querySelector(`input[data-field="${df}"], select[data-field="${df}"], textarea[data-field="${df}"]`);
+
+/* ---------- dynamic rows ---------- */
+
+const ROW_HTML = {
+  features: () => `<input placeholder="feature, plain words">`,
+  changelog: () => `<input placeholder="what changed, plain facts (e.g. added dark mode)">`,
+  collected: () => `
+    <input class="c-data" placeholder="data, e.g. email address">
+    <input class="c-purpose" placeholder="purpose, e.g. analytics">
+    <label class="radio"><input type="checkbox" class="c-linked"> linked</label>
+    <label class="radio"><input type="checkbox" class="c-track"> tracking</label>`,
+  iaps: () => `
+    <input class="p-name" placeholder="name (≤30)" maxlength="30">
+    <input class="p-id" placeholder="product id, e.g. com.app.removeads">
+    <select class="p-type"><option>NON_CONSUMABLE</option><option>CONSUMABLE</option><option>NON_RENEWING_SUBSCRIPTION</option></select>
+    <input class="p-price" placeholder="price, e.g. 2.99" data-re="^\\d+\\.\\d{2}$">`,
+  subs: () => `
+    <input class="p-name" placeholder="name (≤30)" maxlength="30">
+    <input class="p-id" placeholder="product id">
+    <select class="p-period"><option>ONE_WEEK</option><option>ONE_MONTH</option><option>TWO_MONTHS</option><option>THREE_MONTHS</option><option>SIX_MONTHS</option><option>ONE_YEAR</option></select>
+    <input class="p-price" placeholder="price, e.g. 4.99" data-re="^\\d+\\.\\d{2}$">`,
+  screens: () => `
+    <select class="s-type"><option>APP_IPHONE_67</option><option>APP_IPHONE_65</option><option>APP_IPHONE_61</option><option>APP_IPHONE_58</option><option>APP_IPHONE_55</option><option>APP_IPHONE_47</option><option>APP_IPAD_PRO_129</option><option>APP_IPAD_PRO_3GEN_129</option><option>APP_IPAD_PRO_3GEN_11</option><option>APP_IPAD_105</option><option>APP_IPAD_97</option></select>
+    <textarea class="s-files" rows="3" placeholder="absolute file paths, one per line"></textarea>`,
+};
+
+function addRow(list, fill) {
+  const row = document.createElement("div");
+  row.className = "row";
+  row.innerHTML = ROW_HTML[list]() + `<button type="button" class="del" title="remove">×</button>`;
+  row.querySelector(".del").onclick = () => row.remove();
+  $(`#list-${list}`).appendChild(row);
+  if (fill) fill(row);
+  return row;
+}
+
+$$("button.add").forEach((b) => (b.onclick = () => addRow(b.dataset.list)));
+
+/* ---------- UI toggles ---------- */
+
+$("#demo-required").addEventListener("change", (e) =>
+  $("#demo-fields").classList.toggle("hidden", !e.target.checked));
+$("#release-type").addEventListener("change", (e) =>
+  $("#sched-date").classList.toggle("hidden", e.target.value !== "SCHEDULED"));
+$("#price-on").addEventListener("change", (e) =>
+  $("#price-fields").classList.toggle("hidden", !e.target.checked));
+
+/* ---------- instant format checks (server stays the authority) ---------- */
+
+document.addEventListener("input", (e) => {
+  const el = e.target;
+  if (!el.dataset || !el.dataset.re) return;
+  const ok = new RegExp(el.dataset.re).test(el.value.trim());
+  el.classList.toggle("invalid", !ok);
+  const msg = el.closest("label, div")?.querySelector(".field-msg");
+  if (msg) msg.textContent = ok ? "" : "invalid format";
+});
+
+/* ---------- build input.json from the form ---------- */
+
+const csv = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
+const rows = (list) => $$(`#list-${list} .row`);
+
+function buildInput() {
+  const v = (df) => (q(df) ? q(df).value.trim() : "");
+  const c = (df) => !!q(df)?.checked;
+  const radio = (name) => document.querySelector(`input[name="${name}"]:checked`)?.value;
+
+  const input = {
+    app: {
+      bundle_id: v("app.bundle_id"), sku: v("app.sku"),
+      primary_category: v("app.primary_category"), version_string: v("app.version_string"),
+      copyright: v("app.copyright"), primary_locale: v("app.primary_locale"),
+      platform: v("app.platform"), name: v("app.name"),
+    },
+    concept: {
+      pitch: v("concept.pitch"), audience: v("concept.audience"), tone: v("concept.tone"),
+      features: [], changelog: [],
+    },
+    legal: { dsa_trader_status_confirmed: $("#dsa").checked },
+    urls: {
+      marketing_url: v("urls.marketing_url"), support_url: v("urls.support_url"),
+      privacy_policy_url: v("urls.privacy_policy_url"),
+      privacy_choices_url: v("urls.privacy_choices_url"),
+    },
+    privacy: { collects_data: c("privacy.collects_data"), collected: [] },
+    review: {
+      contact_first_name: v("review.contact_first_name"),
+      contact_last_name: v("review.contact_last_name"),
+      contact_email: v("review.contact_email"), contact_phone: v("review.contact_phone"),
+      demo_account_required: c("review.demo_account_required"),
+      demo_account_name: v("review.demo_account_name"),
+      demo_account_password: v("review.demo_account_password"),
+    },
+    deploy: { manual_submit: c("deploy.manual_submit"), skip_session: c("deploy.skip_session") },
+    release: { release_type: v("release.release_type") },
+    availability: {
+      all_territories: c("availability.all_territories"),
+      territories: csv($("#territories").value.toUpperCase()),
+    },
+    monetization: {
+      subscription_plans: csv($("#sub-plans").value),
+      one_time_purchases: csv($("#otp").value),
+      terms_url: v("monetization.terms_url"), privacy_url: v("monetization.privacy_url"),
+    },
+  };
+
+  const ua = v("app.user_access");
+  if (ua) input.app.user_access = ua;
+
+  // Legal radios: omit an unanswered key entirely, so the contract's own
+  // "Field required" hard-block fires — never a silent default.
+  const enc = radio("legal.uses_non_exempt_encryption");
+  if (enc !== undefined) input.legal.uses_non_exempt_encryption = enc === "true";
+  const cr = radio("legal.content_rights_declaration");
+  if (cr !== undefined) input.legal.content_rights_declaration = cr;
+
+  // Dynamic rows — data-field is assigned by index here so server errors like
+  // "products.subscriptions.0.price" land back on the exact row input.
+  rows("features").forEach((r, i) => {
+    const el = r.querySelector("input");
+    el.dataset.field = `concept.features.${i}`;
+    if (el.value.trim()) input.concept.features.push(el.value.trim());
+  });
+  rows("changelog").forEach((r, i) => {
+    const el = r.querySelector("input");
+    el.dataset.field = `concept.changelog.${i}`;
+    if (el.value.trim()) input.concept.changelog.push(el.value.trim());
+  });
+  rows("collected").forEach((r, i) => {
+    ["data", "purpose"].forEach((k) =>
+      (r.querySelector(`.c-${k}`).dataset.field = `privacy.collected.${i}.${k}`));
+    input.privacy.collected.push({
+      data: r.querySelector(".c-data").value.trim(),
+      purpose: r.querySelector(".c-purpose").value.trim(),
+      linked_to_user: r.querySelector(".c-linked").checked,
+      used_for_tracking: r.querySelector(".c-track").checked,
+    });
+  });
+
+  if (v("release.release_type") === "SCHEDULED") {
+    const d = v("release.scheduled_release_date");
+    if (d) input.release.scheduled_release_date = d;
+  }
+
+  if ($("#price-on").checked) {
+    input.price = {
+      base_territory: v("price.base_territory"),
+      amount: v("price.amount"), currency: v("price.currency"),
+    };
+  }
+
+  const iaps = rows("iaps").map((r, i) => {
+    ["name", "id", "type", "price"].forEach((k) =>
+      (r.querySelector(`.p-${k}`).dataset.field =
+        `products.in_app_purchases.${i}.${k === "id" ? "product_id" : k}`));
+    return {
+      name: r.querySelector(".p-name").value.trim(),
+      product_id: r.querySelector(".p-id").value.trim(),
+      type: r.querySelector(".p-type").value,
+      price: r.querySelector(".p-price").value.trim(),
+    };
+  });
+  const subs = rows("subs").map((r, i) => {
+    ["name", "id", "period", "price"].forEach((k) =>
+      (r.querySelector(`.p-${k}`).dataset.field =
+        `products.subscriptions.${i}.${k === "id" ? "product_id" : k}`));
+    return {
+      name: r.querySelector(".p-name").value.trim(),
+      product_id: r.querySelector(".p-id").value.trim(),
+      period: r.querySelector(".p-period").value,
+      price: r.querySelector(".p-price").value.trim(),
+    };
+  });
+  const group = v("products.subscription_group");
+  if (iaps.length || subs.length || group) {
+    input.products = {
+      base_territory: v("products.base_territory") || "USA",
+      in_app_purchases: iaps, subscription_group: group, subscriptions: subs,
+    };
+  }
+
+  const screens = rows("screens").map((r, i) => {
+    r.querySelector(".s-files").dataset.field = `media.screenshots.${i}.files`;
+    r.querySelector(".s-type").dataset.field = `media.screenshots.${i}.display_type`;
+    return {
+      display_type: r.querySelector(".s-type").value,
+      files: r.querySelector(".s-files").value.split("\n").map((x) => x.trim()).filter(Boolean),
+    };
+  });
+  if (screens.some((s) => s.files.length)) input.media = { screenshots: screens };
+
+  return input;
+}
+
+/* ---------- error display ---------- */
+
+function clearErrors() {
+  $$(".invalid").forEach((e) => e.classList.remove("invalid"));
+  $$(".field-msg").forEach((e) => (e.textContent = ""));
+  $("#global-errors").classList.add("hidden");
+  $("#result-banner").classList.add("hidden");
+}
+
+function anchorFor(field) {
+  let f = field;
+  while (f) {
+    const el = document.querySelector(`[data-field="${CSS.escape(f)}"]`);
+    if (el) return el;
+    const i = f.lastIndexOf(".");
+    if (i < 0) break;
+    f = f.slice(0, i);
+  }
+  return null;
+}
+
+function showErrors(errors) {
+  const unmatched = [];
+  let first = null;
+  for (const err of errors) {
+    const el = err.field && anchorFor(err.field);
+    if (!el) { unmatched.push(err); continue; }
+    first = first || el;
+    const d = el.closest("details");
+    if (d) d.open = true;
+    if (el.matches("input, select, textarea")) el.classList.add("invalid");
+    const msg = (el.matches("input, select, textarea")
+      ? el.closest("label, div[data-field], .row")
+      : el)?.querySelector(".field-msg");
+    if (msg) msg.textContent = msg.textContent
+      ? `${msg.textContent}; ${err.message}` : err.message;
+    else unmatched.push(err);
+  }
+  if (unmatched.length) {
+    const box = $("#global-errors");
+    box.className = "banner err";
+    box.innerHTML = `<strong>Blocked:</strong><ul>` + unmatched.map((e) =>
+      `<li>${e.field ? `<code>${e.field}</code> — ` : ""}${e.message}</li>`).join("") + `</ul>`;
+  }
+  banner(`Validation failed — ${errors.length} issue(s). Fix the highlighted fields.`, "err");
+  (first || $("#global-errors")).scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function banner(html, cls) {
+  const b = $("#result-banner");
+  b.className = `banner ${cls}`;
+  b.innerHTML = html;
+}
+
+/* ---------- modal ---------- */
+
+const ICONS = { ok: "✓", err: "!", info: "i" };
+
+function modal(kind, title, bodyHtml) {
+  const box = $("#modal-backdrop").querySelector(".modal");
+  box.className = `modal ${kind}`;
+  $("#modal-icon").textContent = ICONS[kind] || "i";
+  $("#modal-title").textContent = title;
+  $("#modal-body").innerHTML = bodyHtml;
+  $("#modal-backdrop").classList.remove("hidden");
+  $("#modal-ok").focus();
+}
+
+function closeModal() { $("#modal-backdrop").classList.add("hidden"); }
+
+$("#modal-ok").onclick = closeModal;
+$("#modal-backdrop").addEventListener("click", (e) => {
+  if (e.target.id === "modal-backdrop") closeModal();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("#modal-backdrop").classList.contains("hidden")) closeModal();
+});
+
+const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const dl = (pairs) => "<dl>" + pairs
+  .filter(([, v]) => v !== undefined && v !== null && v !== "")
+  .map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("") + "</dl>";
+
+// How many actual values the contract just checked — a real count, not a vibe.
+function countLeaves(o) {
+  let n = 0;
+  (function walk(v) {
+    if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") Object.values(v).forEach(walk);
+    else n++;
+  })(o);
+  return n;
+}
+
+/* ---------- validate & deploy ---------- */
+
+async function post(url, payload) {
+  const res = await fetch(url, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+$("#btn-validate").onclick = async () => {
+  clearErrors();
+  const input = buildInput();
+  const d = await post("/api/validate", { input });
+  if (d.ok) {
+    banner("✓ All inputs valid — this passes the pipeline's own front gate.", "ok");
+    modal("ok", "Data validated", dl([
+      ["App", `<code>${esc(input.app.bundle_id)}</code> v${esc(input.app.version_string)}`],
+      ["Name", esc(input.app.name || "— (existing app)")],
+      ["Checked", `${countLeaves(input)} values across ${Object.keys(input).length} sections`],
+      ["Schema gate", "PipelineInput contract — passed"],
+      ["Semantic gate", "validate_input() hard-blocks — passed"],
+    ]) + `<p class="note">This is the same gate <code>run_pipeline.py</code> runs, so it will not
+      be rejected at input. Nothing has been sent to Apple and no process was started.</p>`);
+  } else {
+    showErrors(d.errors);
+    modal("err", `Validation failed — ${d.errors.length} issue${d.errors.length > 1 ? "s" : ""}`,
+      "<ul>" + d.errors.slice(0, 10).map((e) =>
+        `<li>${e.field ? `<code>${esc(e.field)}</code> — ` : ""}${esc(e.message)}</li>`).join("") +
+      "</ul>" + (d.errors.length > 10 ? `<p class="note">+ ${d.errors.length - 10} more.</p>` : "") +
+      `<p class="note">Every field above is highlighted in red in the form. Nothing was started.</p>`);
+  }
+};
+
+$("#btn-deploy").onclick = async () => {
+  clearErrors();
+  const btn = $("#btn-deploy");
+  btn.disabled = true;
+  try {
+    const input = buildInput();
+    const d = await post("/api/submit", { input, mode: $("#mode").value });
+
+    if (!d.ok) {
+      if (d.errors && d.stage === "validation") {
+        showErrors(d.errors);
+        modal("err", `Validation failed — ${d.errors.length} issue${d.errors.length > 1 ? "s" : ""}`,
+          "<ul>" + d.errors.slice(0, 10).map((e) =>
+            `<li>${e.field ? `<code>${esc(e.field)}</code> — ` : ""}${esc(e.message)}</li>`).join("") +
+          "</ul>" + `<p class="note">Nothing was sent to Apple and no process was started.
+            Fix the highlighted fields and hit Validate &amp; Deploy again.</p>`);
+      } else {
+        const detail = (d.errors || []).map((e) => esc(e.message)).join("; ");
+        const where = d.stage === "asc-config" ? "App Store Connect credentials"
+          : d.stage === "asc-check" ? "App Store Connect lookup" : (d.stage || "submit");
+        banner(`<strong>Blocked at ${where}:</strong> ${detail}`, "err");
+        modal("err", `Blocked at ${where}`, `<p>${detail}</p>` +
+          `<p class="note">Input passed validation, but the deployment was not started.
+            No pipeline process is running.</p>`);
+      }
+      return;
+    }
+
+    const asc = d.asc ? `<div class="asc">App Store Connect: ${d.asc.description}` +
+      (d.asc.app_id ? ` (app id ${d.asc.app_id})` : "") + `</div>` : "";
+    banner(`✓ <strong>Data validated.</strong> ${d.message}${asc}`, "ok");
+
+    if (!d.started) {
+      // Validated, but there is nothing to run (version already submitted / live).
+      modal("info", "Data validated — nothing to deploy", dl([
+        ["App", `<code>${esc(input.app.bundle_id)}</code> v${esc(input.app.version_string)}`],
+        ["App Store Connect", esc(d.asc?.description || "")],
+        ["App id", esc(d.asc?.app_id || "—")],
+      ]) + `<p class="note">${esc(d.message)} No process was started.</p>`);
+      return;
+    }
+
+    const MODE_TEXT = {
+      full: "Full — deploy then submit to App Review",
+      deploy: "Deploy only — stops at the manual submit gate",
+      "dry-run": "Dry run — manufacture + shape, no Apple contact",
+    };
+    modal("ok", "Data validated — deployment started", dl([
+      ["App", `<code>${esc(d.bundle_id)}</code> v${esc(d.version)}`],
+      ["Validation", "Schema + semantic gates passed"],
+      ["App Store Connect", esc(d.asc?.description || "not checked (dry run)")],
+      ["Mode", esc(MODE_TEXT[d.mode] || d.mode)],
+      ["Backend process", `running — PID ${d.pid}`],
+      ["Run id", `<code>${esc(d.run_id)}</code>`],
+    ]) + `<div class="mono">$ ${esc(d.cmd)}</div>` +
+      `<p class="note">The pipeline is running in the background now. Close this and watch the
+        <strong>Deployment run</strong> panel below — it shows each stage as the process reaches it,
+        with the live log. Log file: <code>${esc(d.log)}</code></p>`);
+    watchRun(d.run_id);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+/* ---------- run status ---------- */
+
+// Stage markers are the pipeline's OWN log lines (run_pipeline.py / orchestrator),
+// so this tracker reflects what the backend process actually did — nothing inferred.
+const STAGES = [
+  { re: /input valid:/, label: "Input validated (front gate)" },
+  { re: /App Store Connect: /, label: "ASC checked — app/version assessed" },
+  { re: /manufacture ok:/, label: "Content manufactured (Agent-1/2/3)" },
+  { re: /submission stored:/, label: "Submission JSON stored to output/" },
+  { re: /deploy ok:/, label: "Deployed — pushed to App Store Connect" },
+  { re: /review submission created:|already submitted/, label: "Submitted to App Review" },
+];
+// A run reports failure two ways: the pipeline's own log markers (HALT / BLOCKED /
+// ERROR / FAILED), or an uncaught exception — whose diagnosis is the LAST line of
+// the traceback, e.g. "asc_pipeline...AscApiError: ASC API 409: The attribute
+// 'name' is invalid". That line matches neither uppercase ERROR nor HALT, so it
+// needs its own pattern; the "Traceback (most recent call last):" header and the
+// indented frame lines are dropped because they diagnose nothing.
+const FAIL_RE = /\b(HALT|BLOCKED|ERROR|FAILED)\b/;
+const EXC_RE = /^[A-Za-z_][\w.]*(?:Error|Exception|Halt|Blocked)\b.*:/;
+const GATE_RE = /MANUAL SUBMIT GATE/;
+
+function failureLines(log) {
+  const out = [];
+  for (const raw of log.split("\n")) {
+    if (/^\s/.test(raw) || /^Traceback \(most recent/.test(raw)) continue;
+    if (FAIL_RE.test(raw) || EXC_RE.test(raw)) out.push(raw.trim());
+  }
+  // Never show an empty box on a failed run — fall back to the tail of the log.
+  if (!out.length) out.push(...log.split("\n").filter((l) => l.trim()).slice(-3));
+  return out;
+}
+
+function renderStages(log, running, exitCode) {
+  const done = STAGES.map((s) => s.re.test(log));
+  const current = done.indexOf(false);
+  $("#run-stages").innerHTML = STAGES.map((s, i) => {
+    let cls = "pending", dot = "○";
+    if (done[i]) { cls = "done"; dot = "✓"; }
+    else if (running && i === current) { cls = "running"; dot = "●"; }
+    return `<li class="${cls}">${dot} ${s.label}</li>`;
+  }).join("");
+
+  const errLines = failureLines(log);
+  const errBox = $("#run-errors");
+  if (!running && exitCode !== 0 && errLines.length) {
+    errBox.className = "banner err";
+    errBox.innerHTML = "<strong>Backend reported:</strong><ul>" +
+      errLines.slice(-8).map((l) => `<li><code>${l.replace(/</g, "&lt;")}</code></li>`).join("") + "</ul>";
+  } else if (GATE_RE.test(log)) {
+    errBox.className = "banner ok";
+    errBox.textContent = "Stopped at the manual submit gate (deploy-only mode) — re-run in Full mode to submit.";
+  } else {
+    errBox.className = "hidden";
+  }
+}
+
+const fmtElapsed = (s) => s == null ? "" :
+  ` · elapsed ${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+
+async function watchRun(runId) {
+  $("#run-panel").classList.remove("hidden");
+  const tick = async () => {
+    const d = await (await fetch(`/api/runs/${runId}`)).json();
+    if (!d.ok) return;
+    const cls = d.running ? "running" : d.exit_code === 0 ? "done" : "failed";
+    $("#run-status").innerHTML =
+      `<span class="${cls}">● ${d.status}</span> — ` +
+      `<code>${d.run.bundle_id}</code> v${d.run.version} · mode ${d.run.mode}` +
+      ` · pid ${d.run.pid} · started ${d.run.started_at}${fmtElapsed(d.elapsed_s)}`;
+    $("#run-cmd").textContent = `$ ${d.run.cmd || ""}`;
+    renderStages(d.log_tail || "", d.running, d.exit_code);
+    const logEl = $("#run-log");
+    const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
+    logEl.textContent = d.log_tail || "(backend started — waiting for first log line)";
+    if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+    if (d.running) setTimeout(tick, 2000);
+  };
+  tick();
+  $("#run-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+/* ---------- import / export ---------- */
+
+function setV(df, value) {
+  const el = q(df);
+  if (!el) return;
+  if (el.type === "checkbox") el.checked = !!value;
+  else el.value = value ?? "";
+}
+
+function importInput(o) {
+  ["features", "changelog", "collected", "iaps", "subs", "screens"]
+    .forEach((l) => ($(`#list-${l}`).innerHTML = ""));
+
+  for (const [sec, obj] of Object.entries(o)) {
+    if (typeof obj !== "object" || obj === null || Array.isArray(obj)) continue;
+    for (const [k, val] of Object.entries(obj)) {
+      if (typeof val !== "object" || val === null) setV(`${sec}.${k}`, val);
+    }
+  }
+  if (o.legal) {
+    for (const name of ["uses_non_exempt_encryption", "content_rights_declaration"]) {
+      const val = o.legal[name];
+      if (val === undefined) continue;
+      const r = document.querySelector(`input[name="legal.${name}"][value="${val}"]`);
+      if (r) r.checked = true;
+    }
+    $("#dsa").checked = !!o.legal.dsa_trader_status_confirmed;
+  }
+  (o.concept?.features || []).forEach((f) =>
+    addRow("features", (r) => (r.querySelector("input").value = f)));
+  (o.concept?.changelog || []).forEach((f) =>
+    addRow("changelog", (r) => (r.querySelector("input").value = f)));
+  (o.privacy?.collected || []).forEach((it) => addRow("collected", (r) => {
+    r.querySelector(".c-data").value = it.data || "";
+    r.querySelector(".c-purpose").value = it.purpose || "";
+    r.querySelector(".c-linked").checked = !!it.linked_to_user;
+    r.querySelector(".c-track").checked = !!it.used_for_tracking;
+  }));
+  (o.products?.in_app_purchases || []).forEach((p) => addRow("iaps", (r) => {
+    r.querySelector(".p-name").value = p.name || "";
+    r.querySelector(".p-id").value = p.product_id || "";
+    r.querySelector(".p-type").value = p.type || "NON_CONSUMABLE";
+    r.querySelector(".p-price").value = p.price || "";
+  }));
+  (o.products?.subscriptions || []).forEach((p) => addRow("subs", (r) => {
+    r.querySelector(".p-name").value = p.name || "";
+    r.querySelector(".p-id").value = p.product_id || "";
+    r.querySelector(".p-period").value = p.period || "ONE_MONTH";
+    r.querySelector(".p-price").value = p.price || "";
+  }));
+  (o.media?.screenshots || []).forEach((s) => addRow("screens", (r) => {
+    r.querySelector(".s-type").value = s.display_type || "APP_IPHONE_65";
+    r.querySelector(".s-files").value = (s.files || []).join("\n");
+  }));
+
+  $("#territories").value = (o.availability?.territories || []).join(", ");
+  $("#sub-plans").value = (o.monetization?.subscription_plans || []).join(", ");
+  $("#otp").value = (o.monetization?.one_time_purchases || []).join(", ");
+
+  $("#price-on").checked = !!o.price;
+  $("#price-fields").classList.toggle("hidden", !o.price);
+  if (o.price) ["base_territory", "amount", "currency"].forEach((k) =>
+    setV(`price.${k}`, o.price[k]));
+
+  $("#demo-fields").classList.toggle("hidden", !o.review?.demo_account_required);
+  $("#sched-date").classList.toggle("hidden", o.release?.release_type !== "SCHEDULED");
+
+  // Exactly what landed in the form, counted from the loaded document.
+  return {
+    bundle_id: o.app?.bundle_id || "",
+    version: o.app?.version_string || "",
+    name: o.app?.name || "",
+    sections: Object.keys(o).length,
+    values: countLeaves(o),
+    features: (o.concept?.features || []).length,
+    changelog: (o.concept?.changelog || []).length,
+    collected: (o.privacy?.collected || []).length,
+    iaps: (o.products?.in_app_purchases || []).length,
+    subs: (o.products?.subscriptions || []).length,
+    shots: (o.media?.screenshots || []).reduce((n, s) => n + (s.files || []).length, 0),
+  };
+}
+
+$("#btn-import").onclick = () => {
+  clearErrors();
+  let parsed;
+  try {
+    parsed = JSON.parse($("#import-json").value);
+  } catch (e) {
+    banner(`Could not parse JSON: ${e.message}`, "err");
+    modal("err", "Not valid JSON", `<p>${esc(e.message)}</p>` +
+      `<p class="note">Nothing was loaded — the form is unchanged.</p>`);
+    return;
+  }
+  const s = importInput(parsed);
+  const rows = [
+    ["App", s.bundle_id ? `<code>${esc(s.bundle_id)}</code> v${esc(s.version || "?")}` : "— none in file —"],
+    ["Name", esc(s.name || "— (existing app)")],
+    ["Loaded", `${s.values} values across ${s.sections} sections`],
+  ];
+  const lists = [[s.features, "features"], [s.changelog, "changelog entries"],
+    [s.collected, "privacy items"], [s.iaps, "in-app purchases"],
+    [s.subs, "subscriptions"], [s.shots, "screenshots"]]
+    .filter(([n]) => n > 0).map(([n, label]) => `${n} ${label}`);
+  if (lists.length) rows.push(["Rows", lists.join(", ")]);
+
+  banner(`✓ Accepted — ${s.values} values loaded into the form.`, "ok");
+  modal("ok", "Accepted — loaded into the form", dl(rows) +
+    `<p class="note">The form now holds this document. Nothing has been validated or started yet —
+      review the fields, then hit <strong>Validate</strong> or <strong>Validate &amp; Deploy</strong>.</p>`);
+};
+
+$("#btn-export").onclick = () => {
+  const pre = $("#export-json");
+  pre.textContent = JSON.stringify(buildInput(), null, 2);
+  pre.classList.remove("hidden");
+};

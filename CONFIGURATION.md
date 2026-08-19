@@ -92,12 +92,16 @@ wrong, and repeating it cannot help.
 | `JOB_DB_PATH` | no | `asc_jobs.db` | SQLite path for the durable job table. In production, point at a Postgres DSN (the schema in `jobs.py` maps 1:1 — `JSONB`, `TIMESTAMPTZ`). |
 | `DEPLOY_MAX_ATTEMPTS_PER_PHASE` | no | `3` | After this many retriable failures in one phase, status becomes `FAILED` (needs human). A human-halt — e.g. session expiry — does **not** count against this. |
 
-### appVersionState poller
+### Build-processing poller
+
+These control the `--wait` behavior: waiting for a just-uploaded build to finish
+Apple's PROCESSING before the review submission. They do **not** wait for Apple's
+review — the run stops as soon as the app is submitted (UNDER REVIEW).
 
 | Var | Required | Default | Notes |
 |---|---|---|---|
-| `POLL_INTERVAL_SECONDS` | no | `30` | How often to read `appVersionState`. |
-| `POLL_TIMEOUT_SECONDS` | no | `3600` | Give up waiting for `READY_FOR_DISTRIBUTION` after this. The poller reads `appVersionState` (the enum that has `READY_FOR_DISTRIBUTION`), **not** the legacy `appStoreState`. |
+| `POLL_INTERVAL_SECONDS` | no | `30` | How often to poll the build's processing state (and read `appVersionState`). |
+| `POLL_TIMEOUT_SECONDS` | no | `3600` | Give up waiting for the build to reach `VALID` after this. The poller reads `appVersionState` (the enum that has `READY_FOR_DISTRIBUTION`), **not** the legacy `appStoreState`. |
 
 ### Iris session auth (app creation + phase-3 privacy)
 

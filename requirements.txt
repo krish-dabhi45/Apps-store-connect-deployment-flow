@@ -5,3 +5,9 @@ cryptography==49.0.0   # required by PyJWT for ES256 (no direct import)
 langgraph==1.2.10      # manufacture agent graph (parallel fan-out + join)
 PyYAML==6.0.3          # agent YAML output -> dict
 python-dotenv==1.2.2
+
+# --- dashboard/ web form only (dashboard/server.py). Nothing in asc_pipeline/ or
+# --- run_pipeline.py imports these — inert if you only use the CLI.
+fastapi==0.141.1
+uvicorn==0.52.4        # ASGI server: uvicorn dashboard.server:app --port 8787
+Jinja2==3.1.6          # renders dashboard/templates/index.html
