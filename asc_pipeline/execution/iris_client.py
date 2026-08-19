@@ -107,15 +107,21 @@ def build_app_create_document(
         "id": app_info_loc_id,
         "attributes": {"locale": primary_locale, "name": name},
     })
+    attributes = {
+        "sku": sku,
+        "primaryLocale": primary_locale,
+        "bundleId": bundle_id,
+    }
+    # companyName is OMITTED when absent, never sent as null: Apple's Iris backend
+    # 500s on an explicit `"companyName": null`, and the production create path
+    # (app_provision.ensure_app) does not supply one, so the key must drop out
+    # entirely rather than serialize a None.
+    if company_name:
+        attributes["companyName"] = company_name
     return {
         "data": {
             "type": "apps",
-            "attributes": {
-                "sku": sku,
-                "primaryLocale": primary_locale,
-                "bundleId": bundle_id,
-                "companyName": company_name,
-            },
+            "attributes": attributes,
             "relationships": {
                 "appStoreVersions": {"data": version_refs},
                 "appInfos": {"data": [{"type": "appInfos", "id": app_info_id}]},

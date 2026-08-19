@@ -5,6 +5,8 @@ shared repair loop (generation/agent_loop.py).
 
 from __future__ import annotations
 
+import re
+
 from ..validators import age_rating, limits, semantic
 from .agent_loop import Findings, LLMClient, run_agent
 from .disclosure import append_disclosure, build_purchase_disclosure as disclosure_block
@@ -76,6 +78,42 @@ def _strip_name_redundant_keywords(keywords: str, name: str) -> str:
     return ",".join(kept)
 
 
+def _fit_text_to_char_limit(text: str, max_chars: int) -> str:
+    """Trim free-text prose to Apple's character cap WITHOUT inventing words —
+    never edits or adds text, only drops from the end.
+
+    Same rationale as _fit_keywords_to_byte_limit: an LLM cannot reliably count
+    characters, so the repair loop regenerates a fresh promotionalText each
+    attempt and lands over the cap by a DIFFERENT amount every time (observed in
+    the wild: 211 -> 187 -> 249) instead of converging. Prompt-only length
+    control is probabilistic; this makes the cap deterministic, exactly as the
+    keyword byte-fit does for keywords.
+
+    Prefer dropping whole trailing sentences so the result still reads as
+    finished copy. Only if even the first sentence is over the cap do we fall
+    back to cutting at the last word boundary that fits, then strip any dangling
+    punctuation so it does not end mid-clause.
+    """
+    if not text or len(text) <= max_chars:
+        return text
+    # 1) Keep as many leading whole sentences as fit under the cap.
+    kept = ""
+    for part in re.split(r"(?<=[.!?])\s+", text.strip()):
+        candidate = f"{kept} {part}".strip() if kept else part
+        if len(candidate) <= max_chars:
+            kept = candidate
+        else:
+            break
+    if kept:
+        return kept
+    # 2) Even the first sentence overflows — cut at the last word boundary within
+    #    the cap and drop trailing separators so it does not end mid-word/clause.
+    clipped = text[:max_chars]
+    if " " in clipped:
+        clipped = clipped[:clipped.rfind(" ")]
+    return clipped.rstrip(" ,;:-–—") or text[:max_chars]
+
+
 def _fit_keywords_to_byte_limit(keywords: str, max_bytes: int) -> str:
     """Drops trailing comma-separated terms — never edits or invents a term —
     until the string fits Apple's UTF-8 byte cap.
@@ -119,6 +157,16 @@ def _validate_content(data, concept: dict | None = None) -> tuple[dict, Findings
     for key in _REQUIRED_CONTENT:
         if not isinstance(data.get(key), str) or not data.get(key):
             findings.append(semantic.Finding(f"content.{key}", "missing", f"{key} missing or empty"))
+    # promotionalText is free-form prose the model routinely overshoots and, like
+    # keywords, cannot regenerate its way under the cap (211 -> 187 -> 249, never
+    # converging). Fit it deterministically here — sentence-trim, never invent —
+    # so a length overshoot never halts manufacture. description/whatsNew are NOT
+    # auto-trimmed: description carries the appended purchase disclosure (cutting
+    # it would drop legally-required terms) and both have a 4000-char budget the
+    # model effectively never hits.
+    if isinstance(data.get("promotionalText"), str):
+        data["promotionalText"] = _fit_text_to_char_limit(
+            data["promotionalText"], limits.PROMOTIONAL_TEXT_MAX_CHARS)
     for key, max_chars in _CONTENT_LIMITS.items():
         if isinstance(data.get(key), str):
             eff_max = max_chars - block_reserve if key == "description" else max_chars

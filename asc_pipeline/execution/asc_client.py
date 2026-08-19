@@ -79,6 +79,38 @@ def _error_details(body: str) -> str:
     return " | ".join(p for p in parts if p) or body[:500]
 
 
+# Apple 409s a POST /v1/appStoreReviewDetails that lacks any of these (and demo
+# credentials when demoAccountRequired is true). Mapped to their input field names
+# so a blocker points at the exact key to fill.
+_REVIEW_CONTACT_FIELDS = {
+    "contactFirstName": "review.contact_first_name",
+    "contactLastName": "review.contact_last_name",
+    "contactEmail": "review.contact_email",
+    "contactPhone": "review.contact_phone",
+}
+
+
+def review_details_blockers(attrs: dict) -> list[str]:
+    """The specific reasons `attrs` (appStoreReviewDetails attributes) cannot be
+    CREATED, each naming the exact input field to fix — empty list means creatable.
+    Naming the one missing field (usually the phone) beats a generic 'contact info
+    incomplete' that makes the operator re-check all four. One definition, used by
+    the deploy push, the submit preflight, and the early input guard alike."""
+    problems = [f"{name} is missing" for key, name in _REVIEW_CONTACT_FIELDS.items()
+                if not attrs.get(key)]
+    phone = attrs.get("contactPhone")
+    # Apple: "Preface the phone number with '+' followed by the country code".
+    if phone and not str(phone).startswith("+"):
+        problems.append(
+            f"review.contact_phone ({phone!r}) must start with '+' and the "
+            f"country code, e.g. +91...")
+    if attrs.get("demoAccountRequired") and not (
+            attrs.get("demoAccountName") and attrs.get("demoAccountPassword")):
+        problems.append("review.demo_account_name and review.demo_account_password "
+                        "are required when demo_account_required is true")
+    return problems
+
+
 class AscApiError(RetriableError):
     def __init__(self, status: int, body: str):
         super().__init__(f"ASC API {status}: {_error_details(body)}")
@@ -316,23 +348,17 @@ class AscClient:
             "relationships": {"primaryCategory": {
                 "data": {"type": "appCategories", "id": category_id}}}}})
 
-    # Apple 409s a POST /v1/appStoreReviewDetails that lacks any of these (and
-    # demo credentials when demoAccountRequired is true).
-    _REVIEW_CONTACT_REQUIRED = (
-        "contactFirstName", "contactLastName", "contactEmail", "contactPhone")
+    def review_details_blockers(self, attrs: dict) -> list[str]:
+        """The specific reasons `attrs` cannot CREATE an appStoreReviewDetail, each
+        naming the exact input field to fix — empty list means creatable. Delegates
+        to the module-level checker so the deploy push, the submit preflight, and
+        the early input guard all apply the identical rule."""
+        return review_details_blockers(attrs)
 
     def review_details_creatable(self, attrs: dict) -> bool:
         """True when `attrs` carries everything Apple requires to CREATE an
         appStoreReviewDetail. PATCHing an existing one has no such minimum."""
-        if not all(attrs.get(k) for k in self._REVIEW_CONTACT_REQUIRED):
-            return False
-        # Apple: "Preface the phone number with '+' followed by the country code".
-        if not str(attrs["contactPhone"]).startswith("+"):
-            return False
-        if attrs.get("demoAccountRequired") and not (
-                attrs.get("demoAccountName") and attrs.get("demoAccountPassword")):
-            return False
-        return True
+        return not review_details_blockers(attrs)
 
     async def upsert_review_details(self, version_id: str, attrs: dict) -> bool:
         """Create or reconcile the version's appStoreReviewDetail (review

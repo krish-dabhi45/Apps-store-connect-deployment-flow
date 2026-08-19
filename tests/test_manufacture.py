@@ -84,7 +84,11 @@ def test_manufacture_stage_converts_nvidia_error_to_halt():
 
 
 def _agent(system_prompt):
-    if system_prompt.startswith("You generate App Store"):
+    # Classify by the real prompt openings in generation/prompts.py: AGENT1_CONTENT
+    # ("You are the developer who built this app…") and AGENT2_PRIVACY ("You map an
+    # app's…"). Anything else is treated as the (pure-code) normalizer, so a
+    # normalizer that regresses into an LLM call trips GoodClient's guard.
+    if system_prompt.startswith("You are the developer who built this app"):
         return "content"
     if system_prompt.startswith("You map an app's"):
         return "privacy"

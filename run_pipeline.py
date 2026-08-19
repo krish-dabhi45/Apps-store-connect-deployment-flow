@@ -14,8 +14,11 @@ Stages (all reuse the tested asc_pipeline stages — no logic is duplicated here
   3. shape into the three ASC resources
   4. deploy: validate -> push-API (idempotent reconcile) -> push-session
   5. STOP at the hard manual submit gate  (default)
-     --submit  also creates the review submission (interactive confirm unless --yes)
-     --wait    then polls appVersionState until READY_FOR_DISTRIBUTION
+     --submit  also creates the review submission (interactive confirm unless --yes),
+               then STOPS with a success banner — the app is UNDER REVIEW (Apple's
+               review takes days-to-weeks; the tool never waits it out)
+     --wait    wait for the uploaded build to finish PROCESSING before submitting
+               (does not wait for Apple's review)
 
 Exit codes: 0 ok · 2 input blocked · 3 manufacture halt · 4 deploy not done · 5 error.
 """
@@ -47,7 +50,7 @@ from asc_pipeline.orchestrator import (
     ensure_app_stage,
     job_succeeded,
     manufacture_stage,
-    poll_until_ready,
+    review_submit_blockers,
     session_state_path,
     shape_stage,
     submit_stage,
@@ -56,6 +59,30 @@ from asc_pipeline.orchestrator import (
 log = logging.getLogger("run_pipeline")
 
 EXIT_OK, EXIT_INPUT, EXIT_MANUFACTURE, EXIT_DEPLOY, EXIT_ERROR = 0, 2, 3, 4, 5
+
+
+def _report_submitted(pi, submission_id: str | None, state: str | None,
+                      *, already: bool = False) -> None:
+    """Print the terminal success banner for a review submission and return — the
+    run is DONE. The app is in Apple's review queue; approval and going live are
+    Apple's to do (a few days to ~2-3 weeks), so the tool never blocks on them."""
+    bar = "=" * 66
+    head = ("App already submitted — nothing to do."
+            if already else "Deployment completed successfully.")
+    lines = [
+        "", bar, f"[OK] {head}",
+        f"     App:      {pi.app.name}  (v{pi.app.version_string}, {pi.app.bundle_id})",
+        f"     Status:   submitted to App Review — now UNDER REVIEW"
+        + (f"  [{state}]" if state else ""),
+    ]
+    if submission_id:
+        lines.append(f"     Review submission id: {submission_id}")
+    lines += [
+        "     Apple's review typically takes a few days to ~2-3 weeks. You'll get",
+        "     an email when it's approved; it then goes live per your release setting.",
+        bar, "",
+    ]
+    print("\n".join(lines))
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -79,6 +106,26 @@ async def run(args: argparse.Namespace) -> int:
         if c.status in ("unsupported", "ignored"):
             log.info("import %s: %s.%s — %s", c.status, c.section, c.field, c.detail)
     log.info("input valid: %s v%s", pi.app.bundle_id, pi.app.version_string)
+
+    # Default the App Review contact phone from config (APPLE_REVIEW_CONTACT_PHONE)
+    # when the input omits it — the same contact for every app, set once. An input
+    # that provides its own phone still wins. Applied before the precheck and before
+    # shaping, so both the guard and the deploy push see the effective value.
+    if not pi.review.contact_phone and cfg.apple_review_contact_phone:
+        pi.review.contact_phone = cfg.apple_review_contact_phone
+        log.info("review.contact_phone defaulted from APPLE_REVIEW_CONTACT_PHONE")
+
+    # Submit-intent precheck: a submission needs a complete App Review contact
+    # (Apple requires the phone, in +country-code form). Catch it here — before any
+    # LLM or Apple call — so an incomplete input fails in a second naming the exact
+    # field, instead of after a full manufacture + deploy that then halts at submit.
+    if args.submit or args.full:
+        blockers = review_submit_blockers(pi.review.model_dump())
+        if blockers:
+            for b in blockers:
+                log.error("SUBMIT PRECHECK: %s", b)
+            log.error("fill the field(s) above in %s, then re-run", args.input)
+            return EXIT_INPUT
 
     # Persist the aggregator's exact output — the same dict deploy consumes —
     # so every run leaves an inspectable record of what was (or would be) pushed.
@@ -142,18 +189,13 @@ async def run(args: argparse.Namespace) -> int:
                 asc, SimpleNamespace(payload=payload), wait=args.wait,
                 interval=cfg.poll_interval_seconds, timeout=cfg.poll_timeout_seconds)
             log.info("review submission created: %s", submission_id)
-            if state:
-                log.info("appVersionState: %s", state)
+            _report_submitted(pi, submission_id, state)
             return EXIT_OK
 
-        # Already submitted / in review / live: nothing to push or submit.
+        # Already submitted / in review / live: nothing to push or submit. Report
+        # and stop — the app is in Apple's hands; we do not wait out the review.
         if progress.entry == "DONE":
-            log.info("version %s is %s — already submitted; nothing to do",
-                     pi.app.version_string, progress.state)
-            if args.wait and progress.version_id:
-                state = await poll_until_ready(asc, progress.version_id,
-                                               cfg.poll_interval_seconds, cfg.poll_timeout_seconds)
-                log.info("appVersionState: %s", state)
+            _report_submitted(pi, None, progress.state, already=True)
             return EXIT_OK
 
         # Metadata already pushed and the version is READY_FOR_REVIEW: submit only,
@@ -220,10 +262,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", action="store_true", help="manufacture + shape only, no deploy")
     p.add_argument("--submit", action="store_true", help="also create the review submission after deploy")
     p.add_argument("--yes", action="store_true", help="skip the interactive submit confirmation")
-    p.add_argument("--wait", action="store_true", help="poll appVersionState until READY_FOR_DISTRIBUTION")
+    p.add_argument("--wait", action="store_true",
+                   help="wait for the uploaded build to finish processing before submitting "
+                        "(does NOT wait for Apple's review, which takes days-to-weeks)")
     p.add_argument("--full", action="store_true",
                    help="the whole flow in one shot, no gate: create app + deploy + SUBMIT to "
-                        "App Review + poll to READY. Non-interactive (implies --submit --yes --wait).")
+                        "App Review, then STOP with the 'under review' banner. Non-interactive "
+                        "(implies --submit --yes --wait).")
     args = p.parse_args(argv)
     # --full is the single execution command: everything through submission, no
     # manual gate and no confirmation prompt.

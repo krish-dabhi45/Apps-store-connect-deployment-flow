@@ -104,11 +104,8 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
         # preflight reports exactly what is missing.
         rd = plan.get("review_details")
         if rd and not await client.upsert_review_details(version_id, rd):
-            log.warning(
-                "review details NOT pushed: Apple requires review.contact_first_name, "
-                "contact_last_name, contact_email and contact_phone (international "
-                "format, e.g. +91 ...) to create appStoreReviewDetails — fill them "
-                "in the input; submission stays blocked until then")
+            log.warning("review details NOT pushed — %s; submission stays blocked "
+                        "until fixed in the input", "; ".join(client.review_details_blockers(rd)))
         return version_id
 
     async def pricing_branch() -> None:

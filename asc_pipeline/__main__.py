@@ -6,8 +6,10 @@
 
 `run` executes: input validation -> manufacture -> shape -> deploy phases, then
 STOPS at the hard manual submit gate (it does not auto-submit). `submit` creates
-the review submission for an already-deployed job and optionally polls
-appVersionState until READY_FOR_DISTRIBUTION.
+the review submission for an already-deployed job and then STOPS with a success
+banner — the app is UNDER REVIEW. Apple's review takes days-to-weeks and is not
+waited on. `--wait` only waits for the uploaded build to finish processing before
+submitting (not for the review itself).
 """
 
 from __future__ import annotations
@@ -144,8 +146,14 @@ async def _submit(cfg: Config, job_id: str, wait: bool) -> int:
     finally:
         await asc.aclose()
     log.info("review submission created: %s", submission_id)
-    if state:
-        log.info("appVersionState: %s", state)
+    bar = "=" * 66
+    print(f"\n{bar}\n[OK] Deployment completed successfully.\n"
+          f"     Status:   submitted to App Review — now UNDER REVIEW"
+          + (f"  [{state}]" if state else "") + "\n"
+          f"     Review submission id: {submission_id}\n"
+          "     Apple's review typically takes a few days to ~2-3 weeks; you'll get\n"
+          "     an email when it's approved, and it then goes live per your release setting.\n"
+          f"{bar}\n")
     return EXIT_OK
 
 
@@ -202,7 +210,9 @@ def main(argv: list[str] | None = None) -> int:
 
     p_sub = sub.add_parser("submit", help="create the review submission for a deployed job")
     p_sub.add_argument("--job", required=True)
-    p_sub.add_argument("--wait", action="store_true", help="poll appVersionState until READY_FOR_DISTRIBUTION")
+    p_sub.add_argument("--wait", action="store_true",
+                       help="wait for the uploaded build to finish processing before submitting "
+                            "(does NOT wait for Apple's review)")
 
     p_val = sub.add_parser("validate-input", help="check an input.json without running anything")
     p_val.add_argument("--input", required=True)

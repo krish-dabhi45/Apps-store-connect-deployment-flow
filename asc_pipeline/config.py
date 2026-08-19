@@ -78,6 +78,11 @@ class Config(BaseModel):
     poll_interval_seconds: int = 30
     poll_timeout_seconds: int = 3600
 
+    # App Review contact phone (international format, e.g. +91...). The same person
+    # is the review contact for every app, so it lives here once instead of in each
+    # input; an input's own review.contact_phone still wins when it sets one.
+    apple_review_contact_phone: str = ""
+
     # --- Phase-3 session auth (Iris) — used later ---
     apple_id: str | None = None
     apple_session_state_path: str | None = None
@@ -182,6 +187,7 @@ def load_config(env_path: str | os.PathLike = ".env") -> Config:
         deploy_max_attempts_per_phase=int(e.get("DEPLOY_MAX_ATTEMPTS_PER_PHASE", 3)),
         poll_interval_seconds=int(e.get("POLL_INTERVAL_SECONDS", 30)),
         poll_timeout_seconds=int(e.get("POLL_TIMEOUT_SECONDS", 3600)),
+        apple_review_contact_phone=e.get("APPLE_REVIEW_CONTACT_PHONE", ""),
         apple_id=e.get("APPLE_ID"),
         apple_session_state_path=e.get("APPLE_SESSION_STATE_PATH"),
         apple_debug_profile_dir=e.get("APPLE_DEBUG_PROFILE_DIR", "secrets/asc-chrome-profile"),

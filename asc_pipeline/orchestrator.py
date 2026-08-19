@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .config import Config
 from .execution.app_provision import ensure_app
-from .execution.asc_client import AscClient
+from .execution.asc_client import AscClient, review_details_blockers
 from .execution.auth import chrome_session
 from .execution.auth.jwt_token import JWTConfig, TokenProvider
 from .execution.auth.session import SessionAuth, SessionAuthUnavailable
@@ -25,8 +25,8 @@ from .execution.iris_client import IrisClient
 from .execution.jobs import Job, JobStore, Status
 from .execution.phase_runner import Handler, Phase
 from .execution.phase_runner import run as run_phases
-from .execution.plan import to_deploy_plan
-from .execution.poller import poll_until_ready, wait_for_build_valid
+from .execution.plan import _review_details, to_deploy_plan
+from .execution.poller import wait_for_build_valid
 from .generation.graph import LLMClient, run_manufacture
 from .generation.llm.nvidia_client import NvidiaClient, NvidiaError
 from .generation.llm.pool import KeyPool
@@ -363,11 +363,11 @@ async def _submit_preflight(client, app_id: str, version_id: str, plan: dict,
     if build_problem:
         reasons.append(build_problem)
     if not await client.has_review_details(version_id):
+        blockers = client.review_details_blockers((plan or {}).get("review_details") or {})
+        detail = "; ".join(blockers) if blockers else "no review.contact_* fields were provided"
         reasons.append(
-            "appStoreReviewDetail is missing — review.contact_first_name, "
-            "contact_last_name, contact_email and contact_phone (international "
-            "format, e.g. +91 ...) were incomplete during deploy so it was skipped; "
-            "fill them in the input, re-run deploy, then submit")
+            f"appStoreReviewDetail is missing — Apple requires the App Review contact "
+            f"before a version can be submitted. Fix: {detail}. Then re-run.")
     if reasons:
         raise PipelineHalt("submit", reasons)
 
@@ -380,12 +380,25 @@ async def submit_stage(client, job: Job, *, wait: bool, interval: float, timeout
     await _submit_preflight(client, app_id, version_id, p["plan"],
                             wait=wait, interval=interval, timeout=timeout)
     submission_id = await client.create_review_submission(app_id, p["plan"]["platform"], version_id)
-    state = await poll_until_ready(client, version_id, interval, timeout) if wait else None
+    # Submission accepted — the version is now in Apple's hands. Read its state once
+    # for the report and STOP. We deliberately do NOT poll for READY_FOR_DISTRIBUTION
+    # (the LIVE state): that is reached only after Apple's review, which takes days to
+    # weeks, so blocking on it would hang the run for the entire review period.
+    # "Submitted to review" is the terminal success for this tool.
+    state = await client.app_version_state(version_id)
     return submission_id, state
 
 
 def job_succeeded(job: Job) -> bool:
     return job.status is Status.DONE
+
+
+def review_submit_blockers(review: dict) -> list[str]:
+    """Input-field-named reasons this review contact cannot be submitted, using the
+    same mapping deploy uses and the same rule the submit preflight enforces — so a
+    run that intends to submit is stopped at input load (before any LLM/Apple call)
+    instead of after a full manufacture + deploy. Empty list means submittable."""
+    return review_details_blockers(_review_details(review or {}, ""))
 
 
 # appVersionState buckets, verified against resources/openapi/latest.json

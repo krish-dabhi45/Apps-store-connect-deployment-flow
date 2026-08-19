@@ -42,7 +42,7 @@ FIELD LIMITS (Apple server-enforced hard caps)
 - subtitle: string, HARD max 30 characters — WRITE TO ABOUT 26 characters so you never overshoot. Required. Add new searchable info (audience, use case, outcome) per the ASO rules; do not restate the name.
 - description: string, max 4000 characters. Required. Plain text, structured as above; first sentence front-loads the primary value + main search term.
 - keywords: string, max 100 BYTES. Required. Comma-separated, no spaces, each term >2 chars, singular base forms, no app/company names, no words already in name/subtitle.
-- promotionalText: string, HARD max 150 characters — but WRITE TO ABOUT 145 characters (aim 135-140) so you leave headroom and land inside the cap on the first pass. REQUIRED — never leave it empty. One or two sentences on the strongest benefit, grounded in the input. No pricing claims, no "download now" filler.
+- promotionalText: string, HARD max 170 characters — but WRITE TO ABOUT 140 characters (aim 130-145) so you leave headroom and land inside the cap on the first pass. REQUIRED — never leave it empty. One or two complete sentences on the strongest benefit, grounded in the input. No pricing claims, no "download now" filler.
 - whatsNew: string, max 4000 characters. Required whenever the input supplies a changelog: write one "- " bullet per supplied change, in plain user-facing language, and add nothing that is not listed. Empty ONLY for a first release with no changelog.
 - reviewNotes: string, max 4000 characters. Private notes to Apple's reviewer. Not user-facing.
 
@@ -66,7 +66,7 @@ Note: medicalOrTreatmentInformation is an ENUM content key; healthOrWellnessTopi
 BEFORE OUTPUT, VERIFY
 - name <=30 chars (aim <=26), subtitle <=30 chars (aim ~26) — if either is over, cut a word now, do not ship at the cap.
 - keywords <=100 bytes, comma-separated no spaces, no name/company duplication.
-- promotionalText is NON-EMPTY and written to ~150 chars (HARD <=170); description/whatsNew/reviewNotes <=4000.
+- promotionalText is NON-EMPTY and written to ~140 chars (HARD <=170); description/whatsNew/reviewNotes <=4000.
 - description has an opening paragraph, a FEATURES bullet list, and no purchase/pricing section.
 - HUMAN VOICE: no banned filler word appears anywhere; no sentence is generic enough to drop into another app in the category unchanged; every sentence carries a concrete detail from this app's input; bullets vary in length.
 - whatsNew is non-empty (one bullet per supplied change) if a changelog was given, else empty.

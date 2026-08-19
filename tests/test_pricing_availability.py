@@ -129,7 +129,10 @@ def test_create_price_schedule_body_is_grounded():
     assert inc["type"] == "appPrices" and inc["id"] == linkage["id"]
     assert inc["relationships"]["appPricePoint"]["data"] == {
         "type": "appPricePoints", "id": "pt_499"}
-    assert inc["attributes"]["startDate"]  # today, effective now
+    # No startDate for an immediate base price: create_app_price_schedule omits it
+    # (and the whole attributes block) because Apple rejects a today/past startDate
+    # with 409 INVALID_START_DATE — a startDate is only sent for a FUTURE change.
+    assert "startDate" not in inc.get("attributes", {})
 
 
 def test_current_base_price_matches_by_territory():

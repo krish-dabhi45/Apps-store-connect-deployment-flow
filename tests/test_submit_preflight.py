@@ -197,3 +197,58 @@ def test_preflight_halts_with_both_reasons_when_all_missing():
     assert len(halt.reasons) == 2
     assert any("build" in r for r in halt.reasons)
     assert any("appStoreReviewDetail" in r for r in halt.reasons)
+
+
+# ---- precise review-detail diagnostics -------------------------------------
+
+def test_review_details_blockers_names_the_missing_phone():
+    client, _ = make_client()  # no requests made; review_details_blockers is pure
+    # The real-world case: first/last/email present, phone omitted.
+    attrs = {"contactFirstName": "Krish", "contactLastName": "Dabhi",
+             "contactEmail": "k@example.com", "demoAccountRequired": False}
+    blockers = client.review_details_blockers(attrs)
+    assert blockers == ["review.contact_phone is missing"]
+    assert not client.review_details_creatable(attrs)
+
+
+def test_review_details_blockers_flags_phone_without_plus():
+    client, _ = make_client()
+    attrs = {"contactFirstName": "K", "contactLastName": "D",
+             "contactEmail": "k@example.com", "contactPhone": "9198…",
+             "demoAccountRequired": False}
+    blockers = client.review_details_blockers(attrs)
+    assert len(blockers) == 1 and "must start with '+'" in blockers[0]
+
+
+def test_review_details_creatable_when_complete():
+    client, _ = make_client()
+    attrs = {"contactFirstName": "K", "contactLastName": "D",
+             "contactEmail": "k@example.com", "contactPhone": "+919811111111",
+             "demoAccountRequired": False}
+    assert client.review_details_blockers(attrs) == []
+    assert client.review_details_creatable(attrs)
+
+
+def test_preflight_names_the_exact_missing_field():
+    # Build fine, review detail absent on ASC, and the plan shows only the phone
+    # is missing → the halt must name review.contact_phone specifically.
+    client, _ = make_client(attached_build="b1", has_review_detail=False)
+    plan = {"platform": "IOS", "version": {"versionString": VERSION_STRING},
+            "review_details": {"contactFirstName": "Krish", "contactLastName": "Dabhi",
+                               "contactEmail": "k@example.com", "demoAccountRequired": False}}
+
+    async def run():
+        try:
+            await _submit_preflight(client, APP_ID, VERSION_ID, plan,
+                                    wait=False, interval=0, timeout=0)
+            return None
+        except PipelineHalt as e:
+            return e
+        finally:
+            await client.aclose()
+
+    halt = asyncio.run(run())
+    assert isinstance(halt, PipelineHalt)
+    assert len(halt.reasons) == 1
+    assert "review.contact_phone is missing" in halt.reasons[0]
+    assert "review.contact_first_name" not in halt.reasons[0]  # not a laundry list
