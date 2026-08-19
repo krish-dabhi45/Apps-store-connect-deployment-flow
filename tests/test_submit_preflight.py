@@ -1,0 +1,199 @@
+"""Offline tests for the submit-stage preflight and build selection.
+
+The reviewSubmissionItems POST 409s ("the build ... was not found",
+"the appStoreReviewDetail ... was not found") when a version reaches submission
+without a build attached or without a review detail. These exercise the preflight
+that turns that opaque 409 into an automatic build attach (fastlane's
+select_build), a processing wait (fastlane's wait_for_build_processing), or a
+precise halt naming the exact blocker.
+"""
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import httpx
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from asc_pipeline.execution.asc_client import AscClient
+from asc_pipeline.execution.auth.jwt_token import JWTConfig, TokenProvider
+from asc_pipeline.execution.poller import wait_for_build_valid
+from asc_pipeline.halt import PipelineHalt
+from asc_pipeline.orchestrator import _submit_preflight
+
+from tests.throwaway_key import throwaway_p256_path
+
+THROWAWAY = throwaway_p256_path()
+
+APP_ID, VERSION_ID, VERSION_STRING = "app1", "ver1", "1.2.0"
+
+
+def make_client(*, attached_build=None, builds=(), has_review_detail=False,
+                flip_to_valid_after=None):
+    """A mock Apple exposing just the endpoints the preflight touches.
+
+    attached_build: build id already linked to the version (None = none linked;
+    Apple 404s the relationship read in that case). builds: list of
+    {"id","state"} newest-first that /v1/builds returns, filtered by
+    processingState when the query asks for VALID. flip_to_valid_after: if set,
+    the Nth unfiltered /v1/builds read flips builds[0] to VALID (simulates a
+    build finishing processing mid-wait).
+    """
+    seen = {"attached": attached_build, "patches": [], "newest_reads": 0}
+    state = {"builds": [dict(b) for b in builds]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == f"/v1/appStoreVersions/{VERSION_ID}/build":
+            if seen["attached"] is None:
+                return httpx.Response(404, json={"errors": [{"status": "404"}]})
+            return httpx.Response(200, json={"data": {"type": "builds", "id": seen["attached"]}})
+        if path == f"/v1/appStoreVersions/{VERSION_ID}/relationships/build":
+            bid = json.loads(request.content)["data"]["id"]
+            seen["patches"].append(bid)
+            seen["attached"] = bid
+            return httpx.Response(204)
+        if path == "/v1/builds":
+            want_valid = request.url.params.get("filter[processingState]") == "VALID"
+            if not want_valid:
+                seen["newest_reads"] += 1
+                if flip_to_valid_after and seen["newest_reads"] >= flip_to_valid_after \
+                        and state["builds"]:
+                    state["builds"][0]["state"] = "VALID"
+            pool = [b for b in state["builds"] if not want_valid or b["state"] == "VALID"]
+            data = [{"type": "builds", "id": b["id"],
+                     "attributes": {"processingState": b["state"]}} for b in pool]
+            return httpx.Response(200, json={"data": data})
+        if path == f"/v1/appStoreVersions/{VERSION_ID}/appStoreReviewDetail":
+            if not has_review_detail:
+                return httpx.Response(404, json={"errors": [{"status": "404"}]})
+            return httpx.Response(200, json={"data": {"type": "appStoreReviewDetails", "id": "rd1"}})
+        return httpx.Response(500, json={"errors": [{"detail": f"unexpected {path}"}]})
+
+    cfg = JWTConfig.from_p8_file("9S4458AWD8", "iss", THROWAWAY)
+    client = AscClient(TokenProvider(cfg), base_url="https://mock",
+                       transport=httpx.MockTransport(handler))
+    return client, seen
+
+
+def _plan():
+    return {"platform": "IOS", "version": {"versionString": VERSION_STRING}}
+
+
+async def _run_preflight(client, *, wait=False, interval=0.001, timeout=0.05):
+    try:
+        await _submit_preflight(client, APP_ID, VERSION_ID, _plan(),
+                                wait=wait, interval=interval, timeout=timeout)
+        return None
+    except PipelineHalt as e:
+        return e
+    finally:
+        await client.aclose()
+
+
+# ---- build selection (client) ----------------------------------------------
+
+def test_ensure_build_selected_attaches_latest_valid_build():
+    client, seen = make_client(attached_build=None,
+                               builds=[{"id": "b99", "state": "VALID"},
+                                       {"id": "b98", "state": "VALID"}])
+
+    async def run():
+        r = await client.ensure_build_selected(APP_ID, VERSION_ID, VERSION_STRING)
+        await client.aclose()
+        return r
+
+    assert asyncio.run(run()) == "b99"       # newest VALID build
+    assert seen["patches"] == ["b99"]         # attached exactly once
+
+
+def test_ensure_build_selected_noop_when_already_attached():
+    client, seen = make_client(attached_build="b10",
+                               builds=[{"id": "b99", "state": "VALID"}])
+
+    async def run():
+        r = await client.ensure_build_selected(APP_ID, VERSION_ID, VERSION_STRING)
+        await client.aclose()
+        return r
+
+    assert asyncio.run(run()) == "b10"        # keeps the existing selection
+    assert seen["patches"] == []              # no re-attach
+
+
+def test_ensure_build_selected_none_when_only_processing():
+    client, seen = make_client(attached_build=None,
+                               builds=[{"id": "b99", "state": "PROCESSING"}])
+
+    async def run():
+        r = await client.ensure_build_selected(APP_ID, VERSION_ID, VERSION_STRING)
+        await client.aclose()
+        return r
+
+    assert asyncio.run(run()) is None         # not VALID yet → nothing attached
+    assert seen["patches"] == []
+
+
+def test_wait_for_build_valid_returns_last_state_on_timeout():
+    client, _ = make_client(builds=[{"id": "b99", "state": "PROCESSING"}])
+    ticks = iter([0.0, 0.0, 1.0, 2.0])  # third read is past the 0.5s timeout
+
+    async def run():
+        b = await wait_for_build_valid(client, APP_ID, VERSION_STRING, 0.001, 0.5,
+                                       clock=lambda: next(ticks), sleep=_noop_sleep)
+        await client.aclose()
+        return b
+
+    assert asyncio.run(run()) == {"id": "b99", "state": "PROCESSING"}
+
+
+async def _noop_sleep(_):
+    return None
+
+
+# ---- preflight (orchestrator) ----------------------------------------------
+
+def test_preflight_passes_when_build_and_review_detail_present():
+    client, _ = make_client(attached_build="b10", has_review_detail=True)
+    assert asyncio.run(_run_preflight(client)) is None
+
+
+def test_preflight_auto_attaches_valid_build_then_passes():
+    client, seen = make_client(attached_build=None,
+                               builds=[{"id": "b99", "state": "VALID"}],
+                               has_review_detail=True)
+    assert asyncio.run(_run_preflight(client)) is None
+    assert seen["patches"] == ["b99"]         # build auto-selected
+
+
+def test_preflight_halts_precisely_when_build_still_processing():
+    client, _ = make_client(attached_build=None,
+                            builds=[{"id": "b99", "state": "PROCESSING"}],
+                            has_review_detail=True)
+    halt = asyncio.run(_run_preflight(client, wait=False))
+    assert isinstance(halt, PipelineHalt) and halt.stage == "submit"
+    assert len(halt.reasons) == 1 and "PROCESSING" in halt.reasons[0]
+
+
+def test_preflight_halts_when_no_build_uploaded():
+    client, _ = make_client(attached_build=None, builds=[], has_review_detail=True)
+    halt = asyncio.run(_run_preflight(client))
+    assert "no build uploaded" in halt.reasons[0]
+
+
+def test_preflight_waits_through_processing_then_attaches():
+    # PROCESSING on the first newest read, VALID on the second → wait attaches it.
+    client, seen = make_client(attached_build=None,
+                               builds=[{"id": "b99", "state": "PROCESSING"}],
+                               has_review_detail=True, flip_to_valid_after=2)
+    assert asyncio.run(_run_preflight(client, wait=True, interval=0.001, timeout=1.0)) is None
+    assert seen["patches"] == ["b99"]
+
+
+def test_preflight_halts_with_both_reasons_when_all_missing():
+    client, _ = make_client(attached_build=None, builds=[], has_review_detail=False)
+    halt = asyncio.run(_run_preflight(client))
+    assert len(halt.reasons) == 2
+    assert any("build" in r for r in halt.reasons)
+    assert any("appStoreReviewDetail" in r for r in halt.reasons)

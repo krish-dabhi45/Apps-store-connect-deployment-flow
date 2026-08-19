@@ -87,6 +87,42 @@ assert set(CATEGORY_IDS) == set(DATA_TYPE_NAMES), "CATEGORY_IDS out of sync with
 assert set(PURPOSE_IDS) == set(PURPOSE_NAMES), "PURPOSE_IDS out of sync with PURPOSE_NAMES"
 
 
+# The house App Privacy label, merged into EVERY deployment by plan.to_deploy_plan
+# (with_standard below) — it is deliberately not an input field, because every
+# shipped app embeds the same ad SDK regardless of what the app itself does:
+#   Device ID          — Third-Party Advertising, linked to identity, used for tracking
+#   Advertising Data   — Third-Party Advertising, linked to identity, used for tracking
+#   Performance Data   — Analytics, not linked, not used for tracking
+# which renders in App Store Connect as: Data Used to Track You (Identifiers,
+# Usage Data), Data Linked to You (Identifiers, Usage Data), Data Not Linked to
+# You (Diagnostics). Same camelCase shape Agent-2 emits and usage_records() expands.
+STANDARD_PRIVACY_USAGES: list[dict] = [
+    {"dataType": "Device ID", "linkedToIdentity": True, "usedForTracking": True,
+     "purposes": ["Third-Party Advertising"]},
+    {"dataType": "Advertising Data", "linkedToIdentity": True, "usedForTracking": True,
+     "purposes": ["Third-Party Advertising"]},
+    {"dataType": "Performance Data", "linkedToIdentity": False, "usedForTracking": False,
+     "purposes": ["Analytics"]},
+]
+
+
+def with_standard(usages: list[dict] | None) -> list[dict]:
+    """Union the standard label with an app's own declared usages, one entry per
+    data type. Purposes union; linkedToIdentity/usedForTracking OR — a disclosed
+    use is never dropped and never weakened, so the result is at least as strong
+    as both inputs. `usages` may be [] or None (app adds nothing): the result is
+    then exactly the standard label — the floor every deployment publishes."""
+    merged: dict[str, dict] = {}
+    for u in [*STANDARD_PRIVACY_USAGES, *(usages or [])]:
+        cur = merged.setdefault(u["dataType"], {
+            "dataType": u["dataType"], "linkedToIdentity": False,
+            "usedForTracking": False, "purposes": []})
+        cur["linkedToIdentity"] = cur["linkedToIdentity"] or bool(u["linkedToIdentity"])
+        cur["usedForTracking"] = cur["usedForTracking"] or bool(u["usedForTracking"])
+        cur["purposes"] += [p for p in u.get("purposes", []) if p not in cur["purposes"]]
+    return list(merged.values())
+
+
 def usage_records(usages: list[dict]) -> list[tuple[str | None, str | None, str | None]]:
     """Expand Agent-2/input data usages into the (category_id, purpose_id,
     protection_id) triples to POST as appDataUsages — one record per
@@ -134,3 +170,9 @@ def validate_data_usages(field: str, usages) -> list[Finding]:
                 if p not in PURPOSE_NAMES:
                     findings.append(Finding(at, "bad_purpose", f"{p!r} is not an Apple purpose"))
     return findings
+
+
+# The standard label is injected without going through the input schema's
+# per-entry validators, so prove at import time it is push-valid.
+assert not validate_data_usages("STANDARD_PRIVACY_USAGES", STANDARD_PRIVACY_USAGES), \
+    "STANDARD_PRIVACY_USAGES is not a valid App Privacy declaration"

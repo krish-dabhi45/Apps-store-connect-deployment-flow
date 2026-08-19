@@ -28,6 +28,7 @@ import json
 import logging
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 from asc_pipeline.config import load_config
 from asc_pipeline.execution.auth.session import SessionAuth
@@ -35,8 +36,10 @@ from asc_pipeline.execution.handlers import build_handlers
 from asc_pipeline.execution.jobs import JobStore
 from asc_pipeline.console_importer import load_input
 from asc_pipeline.halt import ConsoleImportError, InputBlocked
+from asc_pipeline.execution.jobs import Status
 from asc_pipeline.orchestrator import (
     PipelineHalt,
+    assess_progress,
     build_asc_client,
     resolve_iris_for_run,
     build_llm_client,
@@ -44,6 +47,7 @@ from asc_pipeline.orchestrator import (
     ensure_app_stage,
     job_succeeded,
     manufacture_stage,
+    poll_until_ready,
     session_state_path,
     shape_stage,
     submit_stage,
@@ -111,67 +115,101 @@ async def run(args: argparse.Namespace) -> int:
     cfg.validate_runtime()
     store = JobStore(cfg.job_db_path)
     asc = build_asc_client(cfg)
-    # Same fallback path resolve_iris_for_run uses below — a session captured
-    # once must be found here too, or PUSH_SESSION reports "no session" for a
-    # session that's actually sitting on disk at the default path.
-    session = SessionAuth(cfg.apple_id, session_state_path(cfg))  # for the deploy privacy phase
-    # In-flow session step: only asks for a session if this bundle id has no app
-    # record yet (i.e. it must be created). Existing apps are reused with none.
-    iris = await resolve_iris_for_run(cfg, asc, pi)
     try:
-        submission, app_id = await asyncio.gather(
-            manufacture_stage(llm, pi, cfg.llm_max_attempts,
-                              privacy_temperature=cfg.llm_temperature_privacy),
-            ensure_app_stage(asc, iris, pi),
-        )
-    except PipelineHalt as e:
-        for r in e.reasons:
-            log.error("%s HALT: %s", e.stage.upper(), r)
-        await asc.aclose()
-        return EXIT_MANUFACTURE if e.stage == "manufacture" else EXIT_DEPLOY
-    finally:
-        await llm.aclose()
-        if iris is not None:
-            await iris.aclose()
-    _store(submission)
+        # 4a. Ask App Store Connect where this version already is, and start from
+        # there — an already-submitted version needs nothing, a READY_FOR_REVIEW
+        # one only needs the submit, anything earlier runs the full flow. This is
+        # what stops a re-run from redoing finished work.
+        progress = await assess_progress(asc, pi.app.bundle_id, pi.app.platform,
+                                         pi.app.version_string)
+        log.info("App Store Connect: %s", progress.describe())
 
-    # 3. Shape.
-    plan = shape_stage(submission, pi)
+        async def _submit_if_gated(payload: dict) -> int:
+            """Shared submit tail: honor the manual gate + confirmation, then submit."""
+            if not args.submit:
+                print(f"\nReady to submit. MANUAL SUBMIT GATE.\n"
+                      f"Re-run to submit:\n"
+                      f"    python run_pipeline.py --input {args.input} --submit --wait\n")
+                return EXIT_OK
+            if not args.yes:
+                answer = input(
+                    f"Submit {pi.app.bundle_id} v{pi.app.version_string} for App Review? type 'yes': "
+                ).strip().lower()
+                if answer != "yes":
+                    log.info("submission cancelled by user")
+                    return EXIT_OK
+            submission_id, state = await submit_stage(
+                asc, SimpleNamespace(payload=payload), wait=args.wait,
+                interval=cfg.poll_interval_seconds, timeout=cfg.poll_timeout_seconds)
+            log.info("review submission created: %s", submission_id)
+            if state:
+                log.info("appVersionState: %s", state)
+            return EXIT_OK
 
-    # 4. Deploy (durable, resumable).
-    try:
-        job = await deploy_stage(plan, pi.app.bundle_id, store,
-                                 build_handlers(asc, session), cfg.deploy_max_attempts_per_phase,
-                                 app_id=app_id)
+        # Already submitted / in review / live: nothing to push or submit.
+        if progress.entry == "DONE":
+            log.info("version %s is %s — already submitted; nothing to do",
+                     pi.app.version_string, progress.state)
+            if args.wait and progress.version_id:
+                state = await poll_until_ready(asc, progress.version_id,
+                                               cfg.poll_interval_seconds, cfg.poll_timeout_seconds)
+                log.info("appVersionState: %s", state)
+            return EXIT_OK
+
+        # Metadata already pushed and the version is READY_FOR_REVIEW: submit only,
+        # skipping the LLM manufacture and the whole deploy.
+        if progress.entry == "SUBMIT":
+            return await _submit_if_gated({
+                "app_id": progress.app_id, "version_id": progress.version_id,
+                "plan": {"platform": pi.app.platform,
+                         "version": {"versionString": pi.app.version_string}},
+            })
+
+        # Otherwise (FRESH / DEPLOY): full E2E. Manufacture (LLM-bound) and app
+        # provisioning (REST/Iris-bound) share no data and run concurrently.
+        session = SessionAuth(cfg.apple_id, session_state_path(cfg))
+        iris = await resolve_iris_for_run(cfg, asc, pi)
+
+        async def _deploy_once() -> object:
+            submission, app_id = await asyncio.gather(
+                manufacture_stage(llm, pi, cfg.llm_max_attempts,
+                                  privacy_temperature=cfg.llm_temperature_privacy),
+                ensure_app_stage(asc, iris, pi))
+            _store(submission)
+            plan = shape_stage(submission, pi)
+            return await deploy_stage(plan, pi.app.bundle_id, store,
+                                      build_handlers(asc, session),
+                                      cfg.deploy_max_attempts_per_phase, app_id=app_id)
+
+        try:
+            job = await _deploy_once()
+            # Terminal FAILED (retries exhausted) => drop the poisoned job and run
+            # ONE fresh E2E. A HALTED job is a human gate (session/build/review) a
+            # fresh run cannot clear, so it is reported below, not retried.
+            if job.status is Status.FAILED:
+                log.warning("deploy FAILED at %s (%s); dropping job %s and running one fresh E2E",
+                            job.phase.value, job.last_error, job.id)
+                store.delete(job.id)
+                job = await _deploy_once()
+        except PipelineHalt as e:
+            for r in e.reasons:
+                log.error("%s HALT: %s", e.stage.upper(), r)
+            return EXIT_MANUFACTURE if e.stage == "manufacture" else EXIT_DEPLOY
+        finally:
+            if iris is not None:
+                await iris.aclose()
+
         if not job_succeeded(job):
             log.error("DEPLOY %s at phase %s: %s", job.status.value, job.phase.value, job.last_error)
-            log.error("fix the cause and re-run; it resumes at the failed phase (job %s)", job.id)
+            log.error("fix the cause and re-run; it resumes from App Store Connect state (job %s)", job.id)
             return EXIT_DEPLOY
         log.info("deploy ok: job=%s version=%s", job.id, job.payload.get("version_id"))
 
-        # 5. Manual submit gate.
-        if not args.submit:
-            print(f"\nMetadata pushed and verified. MANUAL SUBMIT GATE.\n"
-                  f"Review in App Store Connect, then re-run to submit:\n"
-                  f"    python run_pipeline.py --input {args.input} --submit --wait\n")
-            return EXIT_OK
-        if not args.yes:
-            answer = input(
-                f"Submit {pi.app.bundle_id} v{pi.app.version_string} for App Review? type 'yes': "
-            ).strip().lower()
-            if answer != "yes":
-                log.info("submission cancelled by user")
-                return EXIT_OK
-
-        submission_id, state = await submit_stage(
-            asc, store.get(job.id), wait=args.wait,
-            interval=cfg.poll_interval_seconds, timeout=cfg.poll_timeout_seconds)
-        log.info("review submission created: %s", submission_id)
-        if state:
-            log.info("appVersionState: %s", state)
-        return EXIT_OK
+        # 5. Manual submit gate, then submit.
+        return await _submit_if_gated(store.get(job.id).payload)
     finally:
         await asc.aclose()
+        await llm.aclose()
 
 
 def main(argv: list[str] | None = None) -> int:

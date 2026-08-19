@@ -26,22 +26,14 @@ def validate_input(raw: dict) -> PipelineInput:
             "legal.dsa_trader_status_confirmed", "dsa_unconfirmed",
             "DSA trader status must be confirmed at account level before submission",
         ))
-    # push_session_handler treats an empty privacy_usages list as an explicit
-    # "collects nothing" declaration and PUBLISHES it (delete-all -> recreate ->
-    # publish) whenever skip_session is False. That is correct for an input that
-    # deliberately says collects_data: false, but would silently overwrite a
-    # real, already-published App Privacy answer if the author simply forgot to
-    # fill in `privacy` on a later run. Distinguish "explicit false" from
-    # "omitted" from the raw JSON (Pydantic can't — both parse to the same
-    # default) and hard-block the ambiguous case instead of guessing.
-    if not pi.deploy.skip_session and "collects_data" not in (raw.get("privacy") or {}):
-        findings.append(Finding(
-            "privacy.collects_data", "missing",
-            "required (true or false) when deploy.skip_session is false — the "
-            "deploy session phase publishes App Privacy from this input, so "
-            "leaving it out would either wipe a real published declaration or "
-            "publish nothing by accident; set it explicitly, or set "
-            "deploy.skip_session: true to leave ASC's existing App Privacy untouched"))
+    # App Privacy needs no gate here anymore. The fleet-standard ad-SDK label
+    # (validators/privacy_catalog.STANDARD_PRIVACY_USAGES) is unioned into every
+    # deploy plan by plan.to_deploy_plan, so an input that says nothing about
+    # privacy — the normal case — publishes the standard label, and one that
+    # declares app-specific collection publishes standard + that. The old
+    # hard-block on a missing `privacy.collects_data` guarded against
+    # accidentally publishing an empty "collects nothing" label; with the
+    # unconditional merge an empty label can no longer be produced at all.
     # Apple requires auto-renewable subscriptions to link functional Terms and
     # Privacy URLs in the description (Review Guideline 3.1.2). Hard-block rather
     # than default: a missing or placeholder URL here is a guaranteed rejection,

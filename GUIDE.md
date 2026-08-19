@@ -112,7 +112,7 @@ fed back, up to `max_attempts`, then **halts to a human gate — never defaults*
 
 These three blocks are optional. Omit `availability` or `price` and the pipeline
 leaves Apple's current setting untouched — it never invents a territory list or a
-price. See [examples/01-free-utility-ios.json](examples/01-free-utility-ios.json), or [examples/](examples/)
+price. See [examples/01-wifi-analyzer.json](examples/01-wifi-analyzer.json), or [examples/](examples/)
 for seven complete inputs covering every combination that changes behaviour.
 
 ```jsonc
@@ -212,10 +212,10 @@ model — and each was verified live against a real app (read back from Apple).
       "files": ["/abs/path/1.jpg", "/abs/path/2.jpg"] }
   ]
 },
-"privacy": {
+"privacy": {                          // OPTIONAL — app-specific ADDITIONS only, see below
   "data_types": [                     // PUSH-SESSION pushes these over Iris (App Privacy)
-    { "data_type": "Device ID", "linked_to_identity": true,
-      "used_for_tracking": true, "purposes": ["Third-Party Advertising"] }
+    { "data_type": "Photos or Videos", "linked_to_identity": false,
+      "used_for_tracking": false, "purposes": ["App Functionality"] }
   ]
 },
 "review": {                           // PUSH-API writes appStoreReviewDetail
@@ -231,10 +231,20 @@ model — and each was verified live against a real app (read back from Apple).
 - **`media.screenshots`** — reserve → PUT bytes → commit (MD5); a display-type set
   that already has screenshots is left alone. `display_type` must match the image
   dimensions or Apple rejects on upload (e.g. `APP_IPHONE_65` = 1242×2688 / 1284×2778).
-- **`privacy.data_types`** — Apple's exact data-type and purpose names (see
-  `validators/privacy_catalog.py`). Deterministic and legally load-bearing, so it
-  overrides Agent-2's mapping of `privacy.collected` for the push. Requires
-  `deploy.skip_session: false` and a captured session.
+- **`privacy` (usually omitted)** — every deployment automatically publishes the
+  fleet-standard App Privacy label
+  (`validators/privacy_catalog.STANDARD_PRIVACY_USAGES`): **Device ID** and
+  **Advertising Data** for Third-Party Advertising (linked to identity, used for
+  tracking) plus **Performance Data** for Analytics (not linked). It is merged
+  into every plan by `plan.to_deploy_plan` — it is not an input field and cannot
+  be turned off from input (`deploy.skip_session: true` is the only way to leave
+  App Privacy in ASC untouched). Declare `privacy.data_types` (Apple's exact
+  data-type and purpose names) only for data the app itself collects beyond the
+  ad SDK; entries are **unioned** with the standard — purposes merge, and
+  linked/tracking flags can only strengthen, never weaken. When present,
+  `data_types` overrides Agent-2's mapping of `privacy.collected` as the
+  app-specific part. The phase runs by default (`deploy.skip_session` defaults to
+  false) and needs a captured session; `skip_session: true` is the explicit opt-out.
 - **`review`** — pushed to `appStoreReviewDetail`. Apple **requires a phone number**;
   an empty `contact_phone` leaves the Contact Information section incomplete.
 
@@ -316,15 +326,15 @@ in this order (using any input file):
 
 ```bash
 # 1. SAFE FIRST — no Apple contact at all. Just see the generated listing.
-python run_pipeline.py --input examples/11-licensed-reference-no-collection.json --dry-run
+python run_pipeline.py --input examples/11-ai-browser-monetized.json --dry-run
 
 # 2. FULL RUN — validate → manufacture ∥ create-or-find the app → push metadata,
 #    then STOP at the manual submit gate. If the app does not exist yet it is
 #    created here (you are prompted once, inline, for a session — see below).
-python run_pipeline.py --input examples/11-licensed-reference-no-collection.json
+python run_pipeline.py --input examples/11-ai-browser-monetized.json
 
 # 3. SUBMIT — after you review in App Store Connect, submit for review + poll:
-python run_pipeline.py --input examples/11-licensed-reference-no-collection.json --submit --wait
+python run_pipeline.py --input examples/11-ai-browser-monetized.json --submit --wait
 #    add --yes to skip the interactive "type yes" confirmation.
 ```
 
@@ -333,7 +343,7 @@ push metadata, submit to App Review, and poll to READY, with no gate and no
 prompts:
 
 ```bash
-python run_pipeline.py --input examples/11-licensed-reference-no-collection.json --full
+python run_pipeline.py --input examples/11-ai-browser-monetized.json --full
 ```
 
 `--full` is exactly `--submit --yes --wait`: it runs the entire flow end to end
@@ -367,9 +377,9 @@ python run_pipeline.py --input <file> --submit --yes --wait   # non-interactive 
 The module CLI exposes these subcommands (`python -m asc_pipeline --help`):
 
 ```bash
-python -m asc_pipeline validate-input --input examples/01-free-utility-ios.json   # check input.json, run nothing
-python -m asc_pipeline run --input examples/01-free-utility-ios.json              # validate -> manufacture -> deploy
-python -m asc_pipeline run --input examples/01-free-utility-ios.json --dry-run    # manufacture + shape only, prints the Submission
+python -m asc_pipeline validate-input --input examples/01-wifi-analyzer.json   # check input.json, run nothing
+python -m asc_pipeline run --input examples/01-wifi-analyzer.json              # validate -> manufacture -> deploy
+python -m asc_pipeline run --input examples/01-wifi-analyzer.json --dry-run    # manufacture + shape only, prints the Submission
 python -m asc_pipeline submit --job <job-id> --wait                # create the review submission, poll to READY
 python -m asc_pipeline import-console --input <console.json> --out input.json     # convert a console-shaped doc
 ```
@@ -455,11 +465,14 @@ created automatically when it does not exist — that needs an App Store Connect
 session (read from your Chrome, or `APPLE_SESSION_STATE_PATH`) and a non-empty
 `app.name`; without a session, provisioning halts for a human instead of creating.
 An existing app for the input's `bundle_id` is simply reused (no session needed).
-The phase-3 App Privacy push runs only if `deploy.skip_session` is false; with
-`skip_session: true` it is skipped and the flow completes to the manual gate.
-When enabled, it pushes `privacy.data_types` over Iris (delete-all → create one
-`appDataUsage` per purpose×protection → publish) and is **live-verified** against
-a real app (read back as `DEVICE_ID`/`PERFORMANCE_DATA`/`ADVERTISING_DATA`).
+The phase-3 App Privacy push runs by default (`deploy.skip_session` defaults to
+false); only an explicit `skip_session: true` in the input skips it, letting the
+flow complete to the manual gate without touching the published label.
+When enabled, it pushes the plan's privacy usages over Iris (delete-all → create
+one `appDataUsage` per purpose×protection → publish) — always at least the
+fleet-standard label (`STANDARD_PRIVACY_USAGES`), plus any app-specific
+`privacy.data_types` unioned in — and is **live-verified** against a real app
+(read back as `DEVICE_ID`/`PERFORMANCE_DATA`/`ADVERTISING_DATA`).
 Without a captured session it halts for a human rather than sending a doomed call.
 
 ---

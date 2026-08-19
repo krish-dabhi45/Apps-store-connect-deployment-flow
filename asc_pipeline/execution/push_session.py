@@ -40,14 +40,14 @@ async def push_session_handler(job: Job, session: SessionAuth) -> None:
     if plan.get("skip_session", True):
         return
     usages = plan.get("privacy_usages", [])
-    # An empty list is NOT "nothing to do" — privacy_catalog.usage_records([])
-    # below expands it to a single DATA_NOT_COLLECTED record, which is exactly
-    # what Apple requires published for an app that collects nothing. The
-    # input_validator hard-blocks the truly-ambiguous case (privacy section
-    # omitted entirely while skip_session is False), so by the time a job
-    # reaches this handler an empty list means "explicitly declared: collects
-    # nothing" — skip_session is the only supported way to leave App Privacy
-    # untouched.
+    # Plans built by plan.to_deploy_plan always contain at least the
+    # fleet-standard ad-SDK label (privacy_catalog.STANDARD_PRIVACY_USAGES is
+    # unioned in unconditionally), so `usages` is never empty for a current
+    # plan. The empty case is still handled — privacy_catalog.usage_records([])
+    # expands it to a single DATA_NOT_COLLECTED record — because a durable job
+    # created before the standard-label merge can resume through this handler
+    # with the empty label its plan was built with. skip_session is the only
+    # supported way to leave App Privacy untouched.
     # Re-validate the data usages before touching Iris (name/purpose/bool shape).
     findings = privacy_catalog.validate_data_usages("privacy", usages)
     if findings:

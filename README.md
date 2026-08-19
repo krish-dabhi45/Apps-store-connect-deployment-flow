@@ -14,7 +14,9 @@ verified by reading Apple's live record — never by an HTTP 200.
 > (created, made available, priced)**, **screenshot upload**, and **App Privacy data
 > types pushed over Iris and read back** (delete → create → publish). Live runs need
 > filled `.env` credentials and — for app creation and the App Privacy push — a
-> captured browser session (`skip_session: false`). See [GUIDE.md](GUIDE.md).
+> captured browser session. The App Privacy phase runs by default on every deploy
+> (`deploy.skip_session` defaults to `false`; `true` is an explicit opt-out).
+> See [GUIDE.md](GUIDE.md).
 >
 > Not doable by this pipeline (any metadata API): **uploading a build** — that
 > requires a compiled binary from Xcode/Transporter. So a metadata-only app cannot
@@ -56,7 +58,7 @@ SECTION 2 — DEPLOY  (Postgres-durable job, halt boundary between phases)
    │                           pricing, review contact, IAPs + subscriptions
    │                           (create/avail/price), screenshots.
    │   Phase 3  PUSH-SESSION   Iris (session cookie); App Privacy data types —
-   │                           delete → create → publish (needs skip_session:false)
+   │                           delete → create → publish (runs by default; skip_session:true opts out)
    ▼
 Poller waits on appVersionState == READY_FOR_DISTRIBUTION → hard manual Submit gate
 ```
@@ -167,7 +169,7 @@ that section. See Known gaps in [GUIDE.md](GUIDE.md).
 - Keyword limit is UTF-8 **bytes** (100), not characters.
 - Bundle ID is untouchable passthrough; SKU too, and it defaults to the bundle id when omitted (both are account-private identifiers, never customer-facing).
 - The in-app-purchase disclosure appended to the description is deterministic code, not an LLM field — Apple requires exact renewal terms and functional Terms/Privacy links for subscriptions (Guideline 3.1.2) and rejects metadata for purchases the app doesn't offer (2.3.1). It is emitted verbatim from the declared `monetization` block, or not at all. When an input declares real `products` (IAPs/subscriptions) but omits `monetization`, the disclosure is derived from those products — so a pushed purchase can never ship without its disclosure. `whatsNew` is written only from a supplied `changelog`; `promotionalText` is always generated (the one field editable without a new build).
-- App Privacy is legally load-bearing, so it is deterministic input, not an LLM guess: `privacy.data_types` (Apple's exact data-type + purpose names) is pushed verbatim over Iris and, when present, overrides Agent-2's mapping of `collected`.
+- App Privacy is legally load-bearing, so it is deterministic policy, not an LLM guess: every deployment publishes the fleet-standard label (`validators/privacy_catalog.STANDARD_PRIVACY_USAGES` — Device ID + Advertising Data for Third-Party Advertising, linked + used for tracking; Performance Data for Analytics, not linked), merged in unconditionally by `plan.to_deploy_plan` with no input required. `privacy.data_types` (Apple's exact data-type + purpose names) only ADDS the app's own collection on top — unioned, never weakening the standard — and, when present, overrides Agent-2's mapping of `collected` as the app-specific part.
 - App creation and Privacy Data Types go through the Iris backend (session-cookie
   auth); bundle-ID registration and all metadata go through the REST API (JWT).
   App creation is guarded (REST find first) and read back on REST, so a resume

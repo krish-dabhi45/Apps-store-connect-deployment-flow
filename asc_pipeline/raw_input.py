@@ -103,7 +103,13 @@ class Urls(BaseModel):
 class DeployOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
     manual_submit: bool = True          # stop before creating the review submission
-    skip_session: bool = True           # skip the Iris privacy phase
+    # False by default so the App Privacy phase RUNS unless explicitly opted out:
+    # publishing the fleet-standard label (privacy_catalog.STANDARD_PRIVACY_USAGES)
+    # is mandatory on every deployment, so skipping it must be a deliberate,
+    # visible choice in the input — never what an omitted `deploy` block does.
+    # With no usable session the phase halts for a human rather than skipping,
+    # which is exactly the guarantee: a deploy cannot complete label-less.
+    skip_session: bool = False          # opt-OUT of the Iris App Privacy phase
 
 
 class PrivacyItem(BaseModel):
@@ -150,11 +156,18 @@ class DataTypeUsage(BaseModel):
 
 
 class PrivacyInput(BaseModel):
+    """App-SPECIFIC additions to the App Privacy label only. The fleet-standard
+    ad-SDK label (privacy_catalog.STANDARD_PRIVACY_USAGES — Device ID +
+    Advertising Data tracking, Performance Data analytics) is NOT declared here:
+    plan.to_deploy_plan merges it into every deployment unconditionally, so an
+    app with no extra collection simply omits this section. Declare here only
+    data the app itself collects beyond the ad SDK (uploaded photos, location,
+    …); it is unioned with the standard, never a replacement for it."""
     model_config = ConfigDict(extra="forbid")
     collects_data: bool = False
     collected: list[PrivacyItem] = Field(default_factory=list)
-    # Deterministic override: when present, these ARE the App Privacy label pushed
-    # to Iris (Agent-2's mapping of `collected` is not used for the push).
+    # Deterministic app-specific declaration: when present, these (not Agent-2's
+    # mapping of `collected`) are what gets merged with the standard label.
     data_types: list[DataTypeUsage] = Field(default_factory=list)
 
 

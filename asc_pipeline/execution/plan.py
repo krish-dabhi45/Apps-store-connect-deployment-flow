@@ -12,6 +12,8 @@ stored as-is in the durable job payload (JSON).
 
 from __future__ import annotations
 
+from ..validators.privacy_catalog import with_standard
+
 _VERSION_LOCALIZATION_FIELDS = (
     "description", "keywords", "promotionalText", "whatsNew", "marketingUrl", "supportUrl",
 )
@@ -92,7 +94,12 @@ def to_deploy_plan(
         # App Privacy pushed in the session phase. Deterministic input `data_types`
         # (already Apple-shaped) win over Agent-2's mapping of `collected` — privacy
         # is legally load-bearing, so an explicit declaration is authoritative.
-        "privacy_usages": privacy_data_types or submission.get("privacyUsages", []),
+        # Either way the fleet-standard ad-SDK label (STANDARD_PRIVACY_USAGES) is
+        # unioned in: every deployment publishes it, input only ever ADDS the
+        # app's own functional collection on top. Not overridable from input —
+        # deploy.skip_session is the only way to leave App Privacy untouched.
+        "privacy_usages": with_standard(
+            privacy_data_types or submission.get("privacyUsages", [])),
         # Agent-3 output.
         "release_type": submission.get("releaseType", "MANUAL"),
         "scheduled_release_date": submission.get("scheduledReleaseDate"),

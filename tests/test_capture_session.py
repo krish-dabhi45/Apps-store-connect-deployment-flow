@@ -117,6 +117,85 @@ def test_browser_ws_url_times_out_when_no_debug_port():
     asyncio.run(run())
 
 
+# ---- freshness gate: never capture a dead session -------------------------
+
+# A dead session: myacinfo present but long expired, no itctx. session_status
+# falls back to myacinfo's own expiry and reports it stale — capturing this is
+# exactly the "grabbed the old dead cookie" bug the gate exists to prevent.
+_DEAD_COOKIES = [
+    {"name": "myacinfo", "value": "OLD", "domain": ".apple.com", "path": "/",
+     "expires": 100.0, "httpOnly": True, "secure": True},
+]
+
+
+def test_await_login_rejects_stale_session_and_times_out():
+    """A dead myacinfo sitting in the profile must NOT be accepted as a login;
+    _await_login waits for a VALID session and times out instead."""
+    async def run():
+        async with websockets.serve(_serve_cookies(_DEAD_COOKIES),
+                                    "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            try:
+                await cs._await_login(f"ws://127.0.0.1:{port}", login_timeout=0.5)
+                assert False, "expected SessionAuthUnavailable"
+            except SessionAuthUnavailable as e:
+                assert "valid" in str(e).lower()
+    asyncio.run(run())
+
+
+def test_await_login_returns_on_fresh_valid_session():
+    """A fresh, valid session is returned as soon as it appears."""
+    async def run():
+        async with websockets.serve(_serve_cookies(_TRUSTED_COOKIES),
+                                    "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            got = await cs._await_login(f"ws://127.0.0.1:{port}", login_timeout=5.0)
+            assert any(c["name"] == "myacinfo" for c in got)
+    asyncio.run(run())
+
+
+# ---- attach-to-running endpoint discovery ---------------------------------
+
+def test_endpoint_to_ws_passes_through_ws_url():
+    async def run():
+        assert await cs._endpoint_to_ws("ws://host:1/dev") == "ws://host:1/dev"
+    asyncio.run(run())
+
+
+def test_endpoint_to_ws_reads_json_version_of_running_endpoint():
+    """A live /json/version is resolved to its webSocketDebuggerUrl — this is how
+    the capture attaches to an already-running debug Chrome instead of launching.
+    Served by a stdlib HTTP server standing in for Chrome's DevTools endpoint."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 (stdlib-mandated name)
+            body = json.dumps(
+                {"webSocketDebuggerUrl": "ws://127.0.0.1:1/browser"}).encode()
+            self.send_response(200 if self.path == "/json/version" else 404)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):  # silence the test output
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        port = srv.server_address[1]
+        ws = asyncio.run(cs._endpoint_to_ws(f"127.0.0.1:{port}"))
+        assert ws == "ws://127.0.0.1:1/browser"
+    finally:
+        srv.shutdown()
+
+
+def test_endpoint_to_ws_returns_none_when_nothing_listening():
+    async def run():
+        assert await cs._endpoint_to_ws("127.0.0.1:59998", timeout=1.0) is None
+    asyncio.run(run())
+
+
 # ---- 30-day device-trust refresh -----------------------------------------
 
 def _serve_cookies(cookies):

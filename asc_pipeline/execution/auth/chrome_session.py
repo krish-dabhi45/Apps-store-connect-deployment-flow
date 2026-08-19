@@ -68,9 +68,35 @@ _DEFAULT_STATE_PATH = "secrets/apple_storage_state.json"
 _DEFAULT_KEY_CACHE = "secrets/.chrome_safe_storage_key"
 
 
+def _chrome_root() -> Path:
+    return Path.home() / "Library" / "Application Support" / "Google" / "Chrome"
+
+
 def _chrome_profile_dir(profile: str) -> Path:
-    return (Path.home() / "Library" / "Application Support" / "Google" / "Chrome"
-            / profile)
+    return _chrome_root() / profile
+
+
+def _is_apple_domain(domain: str) -> bool:
+    # Dot-boundary match: apple.com and *.apple.com only. The SQL `LIKE
+    # '%apple.com'` that pre-filters rows also matches "notapple.com", and these
+    # cookies get sent to Apple, so re-check the boundary here before trusting one.
+    d = str(domain).lstrip(".")
+    return d == "apple.com" or d.endswith(".apple.com")
+
+
+def _profiles_with_cookies() -> list[str]:
+    """Every Chrome profile dir that has a Cookies DB, 'Default' first. The
+    logged-in App Store Connect session can live in any profile (work vs personal,
+    'Profile 1', …), not just 'Default' — scanning all of them is what stops the
+    pipeline from falling through to a fresh browser+login when a perfectly good
+    session is already open under another profile."""
+    root = _chrome_root()
+    if not root.is_dir():
+        return []
+    names = [c.name for c in sorted(root.iterdir())
+             if c.is_dir() and (c / "Cookies").is_file()]
+    names.sort(key=lambda n: (n != "Default", n))  # Default first, then stable
+    return names
 
 
 def _require_macos() -> None:
@@ -231,6 +257,8 @@ def read_apple_cookies(profile: str = "Default", *,
 
     out: list[dict] = []
     for host, name, enc, path, expires_utc, httponly, secure in rows:
+        if not _is_apple_domain(host):   # SQL LIKE over-matches e.g. notapple.com
+            continue
         value = _decrypt_value(enc, host, key)
         if value is None:
             continue
@@ -309,6 +337,54 @@ def session_status(cookies: list[dict], *, skew: float = 60.0) -> tuple[bool, st
     return True, f"valid session ({n} apple.com cookies; {_AUTH_COOKIE} good for ~{days:.0f} more days)"
 
 
+def read_best_apple_session(*, key_cache: str | Path | None = _DEFAULT_KEY_CACHE
+                            ) -> tuple[str, list[dict], bool, str]:
+    """Scan every Chrome profile and return the best ASC session as
+    (profile, cookies, ok, reason).
+
+    'Best' = a valid session with the latest itctx deadline; when none is valid,
+    the profile whose session is closest to usable (newest itctx, else most
+    apple.com cookies) so `reason` names the real blocker instead of a generic
+    miss. This is what lets a session that is already open under 'Profile 1' (or
+    any non-Default profile) be found without launching a new browser. Raises
+    SessionAuthUnavailable only when NO profile holds any apple.com cookie.
+    """
+    best = None  # (rank, profile, cookies, ok, reason)
+    for prof in _profiles_with_cookies():
+        try:
+            cookies = read_apple_cookies(prof, key_cache=key_cache)
+        except SessionAuthUnavailable:
+            continue  # unreadable profile (no Cookies DB / decrypt issue) — skip
+        if not cookies:
+            continue
+        ok, reason = session_status(cookies)
+        rank = (1 if ok else 0, _itctx_expiry(cookies) or 0.0, len(cookies))
+        if best is None or rank > best[0]:
+            best = (rank, prof, cookies, ok, reason)
+    if best is None:
+        raise SessionAuthUnavailable(
+            f"no apple.com cookies in any Chrome profile — open {_ASC_LOGIN_URL} "
+            f"in Chrome and sign in")
+    _, prof, cookies, ok, reason = best
+    return prof, cookies, ok, reason
+
+
+def _try_read_session(profile: str | None, key_cache: str | Path | None
+                      ) -> tuple[list[dict], bool, str]:
+    """(cookies, ok, reason) for a specific profile, or the best across all when
+    `profile` is None. Never raises — a total miss comes back as (,[] False,
+    reason) so callers poll/prompt on it uniformly."""
+    try:
+        if profile is None:
+            _, cookies, ok, reason = read_best_apple_session(key_cache=key_cache)
+            return cookies, ok, reason
+        cookies = read_apple_cookies(profile, key_cache=key_cache)
+        ok, reason = session_status(cookies)
+        return cookies, ok, reason
+    except SessionAuthUnavailable as e:
+        return [], False, str(e)
+
+
 def _to_storage_state(cookies: list[dict]) -> dict:
     return {"cookies": cookies}
 
@@ -327,20 +403,20 @@ def _atomic_write(path: Path, state: dict) -> None:
             os.remove(tmp)
 
 
-def _prompt_login_and_wait(profile: str, *, timeout: float, interval: float,
+def _prompt_login_and_wait(profile: str | None, *, timeout: float, interval: float,
                            key_cache: str | Path | None) -> list[dict]:
     """Ask the human to log in to ASC in their normal Chrome, then poll the
-    on-disk store until a VALID myacinfo appears (present and unexpired) or we
-    time out. Polling on validity — not mere presence — means a stale/expired
-    myacinfo left on disk does not count as success after a required re-login."""
+    on-disk store until a VALID session appears (present and unexpired) or we time
+    out. Polling on validity — not mere presence — means a stale/expired myacinfo
+    left on disk does not count as success after a required re-login. `profile`
+    None scans every profile, so it finds the login wherever the human does it."""
     print("\n  No valid App Store Connect session found in Chrome.")
     print(f"  1. In your Chrome, open:  {_ASC_LOGIN_URL}")
     print("  2. Sign in and finish 2FA.")
     print("  3. Leave the tab open — this will pick up the session automatically.\n")
     deadline = time.monotonic() + timeout
     while True:
-        cookies = read_apple_cookies(profile, key_cache=key_cache)
-        ok, reason = session_status(cookies)
+        cookies, ok, reason = _try_read_session(profile, key_cache)
         if ok:
             print(f"  Detected: {reason}")
             return cookies
@@ -356,7 +432,7 @@ def _prompt_login_and_wait(profile: str, *, timeout: float, interval: float,
 def capture(
     out_path: str | Path = _DEFAULT_STATE_PATH,
     *,
-    profile: str = "Default",
+    profile: str | None = None,
     login_timeout: float = 300.0,
     poll_interval: float = 3.0,
     prompt_if_missing: bool = True,
@@ -365,14 +441,16 @@ def capture(
     """Ensure `out_path` holds a fresh ASC session read from Chrome. Returns the
     number of cookies stored.
 
-    Reads Chrome now; if the session is valid it is written. If it is missing or
-    expired and prompt_if_missing is set, the user is asked to log in and the
-    store is polled until the session goes valid, then written. On failure the
-    existing session file (if any) is left exactly as it was.
+    `profile` None (the default) scans every Chrome profile and takes the freshest
+    valid session — so a session already open under any profile is picked up
+    without launching a browser; pass a name to pin one profile. Reads Chrome now;
+    if the session is valid it is written. If it is missing or expired and
+    prompt_if_missing is set, the user is asked to log in and the store is polled
+    until the session goes valid, then written. On failure the existing session
+    file (if any) is left exactly as it was.
     """
     _require_macos()
-    cookies = read_apple_cookies(profile, key_cache=key_cache)
-    ok, reason = session_status(cookies)
+    cookies, ok, reason = _try_read_session(profile, key_cache)
     if not ok:
         if not prompt_if_missing:
             raise SessionAuthUnavailable(reason)
@@ -392,12 +470,26 @@ def capture(
     return len(written)
 
 
-def recover(out_path: str | Path) -> bool:
+def recover(out_path: str | Path, *, settle_timeout: float = 40.0,
+            settle_interval: float = 3.0) -> bool:
     """Best-effort, non-interactive refresh of `out_path` from the user's own,
     already-open Chrome. True iff a valid session was found and written; False
     (never raises) when Chrome has no usable session either — e.g. genuinely
     not logged in, this box isn't macOS, or Chrome isn't installed — so a
     caller can fall through to its own clear error instead of a stack trace.
+
+    Flush-lag handling — why this polls instead of reading once: itctx/myacinfo
+    are SESSION cookies (Chrome keeps them in memory and writes them to the
+    on-disk store on a batched ~30s commit timer, not instantly). So in the short
+    window right after the old session dies and the human re-logs-in, Chrome has a
+    fresh session in memory that has NOT yet hit disk. A single read there would
+    miss it and wrongly report "log in again". This does a fast read first (valid
+    session already on disk → return immediately, no delay); only when a session
+    is PRESENT but stale — exactly the just-re-logged-in-but-not-flushed state —
+    does it briefly poll (up to `settle_timeout`) for the refreshed cookie to
+    land. When NO session exists at all (genuinely logged out) it returns at once,
+    so a real logout never costs the caller the settle wait. Pass settle_timeout=0
+    to force the old read-once behavior.
 
     This is the single entry point orchestrator.py and push_session.py both
     call for "try the real Chrome before asking the human to do anything" —
@@ -408,9 +500,25 @@ def recover(out_path: str | Path) -> bool:
         return False  # SessionAuth with no configured path — nowhere to write
     try:
         capture(out_path, prompt_if_missing=False)
-        return True
+        return True                       # valid session already flushed to disk
     except SessionAuthUnavailable:
+        pass
+    if settle_timeout <= 0:
         return False
+    # Only wait if a session is present-but-stale (old cookie just died / login in
+    # progress). No auth cookie at all == logged out → don't burn the settle time.
+    cookies, ok, _ = _try_read_session(None, _DEFAULT_KEY_CACHE)
+    if not any(c["name"] == _AUTH_COOKIE for c in cookies):
+        return False
+    deadline = time.monotonic() + settle_timeout
+    while time.monotonic() < deadline:
+        time.sleep(settle_interval)
+        try:
+            capture(out_path, prompt_if_missing=False)
+            return True                   # refreshed session flushed to disk
+        except SessionAuthUnavailable:
+            continue
+    return False
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -420,8 +528,9 @@ def _main(argv: list[str] | None = None) -> int:
         description="Extract the App Store Connect session from your open Chrome (macOS).")
     ap.add_argument("-o", "--out", default=os.environ.get("APPLE_SESSION_STATE_PATH", _DEFAULT_STATE_PATH),
                     help=f"storageState output path (default: {_DEFAULT_STATE_PATH} or $APPLE_SESSION_STATE_PATH)")
-    ap.add_argument("-p", "--profile", default="Default",
-                    help="Chrome profile directory name (default: Default)")
+    ap.add_argument("-p", "--profile", default=None,
+                    help="Chrome profile directory name; omit to scan every profile "
+                         "and take the freshest valid session (default: scan all)")
     ap.add_argument("--timeout", type=float, default=300.0,
                     help="seconds to wait for an interactive login (default: 300)")
     ap.add_argument("--poll-interval", type=float, default=3.0,
@@ -439,7 +548,7 @@ def _main(argv: list[str] | None = None) -> int:
     key_cache = None if args.no_cache_key else args.key_file
     try:
         if args.check:
-            ok, reason = session_status(read_apple_cookies(args.profile, key_cache=key_cache))
+            cookies, ok, reason = _try_read_session(args.profile, key_cache)
             print(("OK: " if ok else "STALE: ") + reason)
             return 0 if ok else 1
         n = capture(args.out, profile=args.profile, login_timeout=args.timeout,

@@ -147,6 +147,113 @@ def test_missing_app_is_a_human_gate_not_a_retriable_error():
     assert job.attempt_count == 0
 
 
+def test_new_app_input_publishes_standard_privacy_label_end_to_end():
+    """The fleet guarantee, proven through the production path: a raw input.json
+    that says NOTHING about privacy and NOTHING about deploy options must end a
+    deploy run with the standard App Privacy label published — validate_input →
+    orchestrator.shape_stage → durable sqlite JobStore → phase_runner →
+    the REAL push_session_handler. Only the Iris HTTP client is faked; the
+    records asserted are the exact POST bodies Apple would receive, and the
+    label must end published (set_data_usage_published True)."""
+    from asc_pipeline.execution import push_session
+    from asc_pipeline.input_validator import validate_input
+    from asc_pipeline.orchestrator import deploy_stage, shape_stage
+
+    raw = {
+        "app": {"bundle_id": "com.beetonz.newapp", "sku": "S-NEW",
+                "primary_category": "UTILITIES", "version_string": "1.0",
+                "copyright": "2026 Beetonz", "primary_locale": "en-US"},
+        "concept": {"pitch": "A new app."},
+        "legal": {"uses_non_exempt_encryption": False,
+                  "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+                  "dsa_trader_status_confirmed": True},
+        # deliberately: no "privacy" key, no "deploy" key
+    }
+    pi = validate_input(raw)
+    # The privacy phase must be ON by default — an omitted deploy block may not
+    # silently skip it.
+    assert pi.deploy.skip_session is False
+
+    submission = {"bundle_id": pi.app.bundle_id, "sku": pi.app.sku,
+                  "versionString": "1.0", "copyright": "2026 Beetonz", "listings": []}
+    plan = shape_stage(submission, pi)
+
+    calls = {"deleted": [], "created": [], "published": None}
+
+    class FakeIrisClient:
+        def __init__(self, cookie):
+            assert cookie == "COOKIE"
+
+        async def list_data_usage_ids(self, app_id):
+            assert app_id == "APP123"
+            return ["stale-usage-1"]        # a pre-existing record must be wiped
+
+        async def delete_data_usage(self, usage_id):
+            calls["deleted"].append(usage_id)
+
+        async def create_data_usage(self, app_id, category_id, purpose_id, protection_id):
+            assert app_id == "APP123"
+            calls["created"].append((category_id, purpose_id, protection_id))
+
+        async def data_usage_publish_state(self, app_id):
+            return ("pub-state-1", False)
+
+        async def set_data_usage_published(self, state_id, published):
+            assert state_id == "pub-state-1"
+            calls["published"] = published
+
+        async def aclose(self):
+            pass
+
+    class FakeSession:
+        state_path = None
+
+        def cookie_header(self):
+            return "COOKIE"
+
+    async def ok(job):
+        pass
+
+    real_iris = push_session.IrisClient
+    push_session.IrisClient = FakeIrisClient
+    try:
+        store = JobStore()
+        handlers = {
+            Phase.VALIDATE: ok,   # network-free stand-ins for the earlier phases;
+            Phase.PUSH_API: ok,   # PUSH_SESSION below is the real handler
+            Phase.PUSH_SESSION: lambda job: push_session.push_session_handler(job, FakeSession()),
+        }
+        job = asyncio.run(deploy_stage(plan, pi.app.bundle_id, store, handlers,
+                                       max_attempts_per_phase=1, app_id="APP123"))
+    finally:
+        push_session.IrisClient = real_iris
+
+    assert job.status is Status.DONE and job.phase is Phase.DONE
+    assert calls["deleted"] == ["stale-usage-1"]
+    assert set(calls["created"]) == {
+        ("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_LINKED_TO_YOU"),
+        ("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU"),
+        ("ADVERTISING_DATA", "THIRD_PARTY_ADVERTISING", "DATA_LINKED_TO_YOU"),
+        ("ADVERTISING_DATA", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU"),
+        ("PERFORMANCE_DATA", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU"),
+    }
+    assert calls["published"] is True
+
+
+def test_every_shipped_example_runs_the_privacy_phase():
+    """Fleet policy enforced over the real input files: no example may opt out of
+    the App Privacy phase. A new input added with skip_session: true (or relying
+    on an old default) fails this test instead of silently deploying label-less."""
+    from asc_pipeline.console_importer import load_input
+
+    examples = sorted((Path(__file__).resolve().parents[1] / "examples").glob("*.json"))
+    assert examples, "examples/ is empty"
+    for path in examples:
+        pi, _ = load_input(path)
+        assert pi.deploy.skip_session is False, \
+            f"{path.name} would skip the App Privacy phase"
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

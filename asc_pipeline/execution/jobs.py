@@ -93,3 +93,9 @@ class JobStore:
              json.dumps(job.payload), job.updated_at, job.id),
         )
         self._c.commit()
+
+    def delete(self, job_id: str) -> None:
+        """Drop a job row. Used to discard a terminally-FAILED job before a clean
+        re-run, so the store does not accumulate poisoned rows."""
+        self._c.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+        self._c.commit()

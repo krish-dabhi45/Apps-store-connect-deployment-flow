@@ -90,7 +90,8 @@ class AscClient:
                  transport: httpx.BaseTransport | None = None,
                  max_concurrency: int = 10, max_retries: int = 5,
                  backoff_seconds: float = 1.0, backoff_cap_seconds: float = 60.0,
-                 server_error_delay: float = 3.0, sleep=asyncio.sleep):
+                 server_error_delay: float = 3.0, sleep=asyncio.sleep,
+                 review_ready_attempts: int = 10, review_ready_interval: float = 15.0):
         self._tp = token_provider
         self._http = httpx.AsyncClient(base_url=base_url, transport=transport, timeout=30.0)
         # Cap in-flight requests. Locale pushes fan out per locale (see
@@ -103,6 +104,10 @@ class AscClient:
         self._backoff_cap = backoff_cap_seconds
         self._server_error_delay = server_error_delay
         self._sleep = sleep  # injectable so retry tests run without real waiting
+        # fastlane's submit_for_review polls the version into READY_FOR_REVIEW
+        # after adding the item and before submitting; these mirror its 10 x 15s.
+        self._review_ready_attempts = review_ready_attempts
+        self._review_ready_interval = review_ready_interval
 
     async def aclose(self) -> None:
         await self._http.aclose()
@@ -243,6 +248,21 @@ class AscClient:
         items = data.get("data", [])
         return items[0]["id"] if items else None
 
+    async def version_for(self, app_id: str, platform: str,
+                          version_string: str) -> tuple[str, str | None] | None:
+        """(version_id, appVersionState) for the exact versionString + platform,
+        or None when that version does not exist yet. This is how a re-run reads
+        where a prior E2E actually got to — straight from App Store Connect —
+        so it resumes from the real remote state instead of redoing finished work."""
+        data = await self._request(
+            "GET", f"/v1/apps/{app_id}/appStoreVersions",
+            params={"filter[platform]": platform, "filter[versionString]": version_string})
+        for it in data.get("data", []):
+            attrs = it.get("attributes", {})
+            if attrs.get("versionString") == version_string:
+                return it["id"], attrs.get("appVersionState")
+        return None
+
     # ---- bundle id registration (public REST — no session) ----------------
     # Registering the bundle ID is the prerequisite for creating an app: the ASC
     # "New App" dialog only offers already-registered identifiers, and the Iris
@@ -335,6 +355,14 @@ class AscClient:
         await self.reconcile("appStoreReviewDetails", existing["id"], attrs,
                              current=existing.get("attributes", {}))
         return True
+
+    async def has_review_details(self, version_id: str) -> bool:
+        """True when the version already has an appStoreReviewDetail. Apple 404s
+        the read (→ None) when it was never created — which is exactly what makes
+        a review submission 409 with 'appStoreReviewDetail ... was not found'."""
+        data = await self._get_optional(
+            f"/v1/appStoreVersions/{version_id}/appStoreReviewDetail")
+        return bool((data or {}).get("data"))
 
     async def age_rating_declaration(self, app_info_id: str) -> tuple[str, dict] | None:
         """(id, attributes) of the AppInfo's AgeRatingDeclaration, or None.
@@ -779,6 +807,78 @@ class AscClient:
         await self._request("PATCH", f"/v1/appScreenshots/{sid}", json=commit)
         return sid
 
+    # ---- build selection --------------------------------------------------
+    # Uploading a binary is out of scope (Xcode/Transporter only). But a version
+    # cannot join a review submission until a *processed* build is attached to it
+    # — the "Build" section in App Store Connect. Skipping this is what makes the
+    # reviewSubmissionItems POST 409 with "the build associated with
+    # appStoreVersions ... was not found". Selecting an already-uploaded build is
+    # a metadata relationship (PATCH .../relationships/build), so we do it here.
+
+    async def version_build_id(self, version_id: str) -> str | None:
+        """The build currently attached to the version, or None. Apple 404s the
+        relationship read when nothing is attached yet (treated as None)."""
+        data = await self._get_optional(f"/v1/appStoreVersions/{version_id}/build")
+        return ((data or {}).get("data") or {}).get("id")
+
+    async def latest_valid_build(self, app_id: str, version_string: str) -> str | None:
+        """The most recently uploaded non-expired, fully-processed (VALID) build
+        whose pre-release version matches `version_string`, or None when the
+        binary has not been uploaded/processed yet. A version can carry several
+        build numbers under one marketing version; absent an explicit build
+        number we select the newest, matching what a human picks in the UI."""
+        data = await self._request("GET", "/v1/builds", params={
+            "filter[app]": app_id,
+            "filter[preReleaseVersion.version]": version_string,
+            "filter[processingState]": "VALID",
+            "filter[expired]": "false",
+            "sort": "-uploadedDate",
+            "limit": "1",
+        })
+        builds = data.get("data", [])
+        return builds[0]["id"] if builds else None
+
+    async def newest_build(self, app_id: str, version_string: str) -> dict | None:
+        """The most recently uploaded non-expired build for `version_string`
+        regardless of processing state, as {"id", "state"} where state is Apple's
+        processingState (PROCESSING / VALID / FAILED / INVALID), or None when
+        nothing was uploaded. This is what lets the submit preflight report *why*
+        a build can't be attached — never uploaded vs still processing vs failed —
+        instead of the bare 'build not found' Apple 409s with. (fastlane's
+        select_build waits on this same processing state before selecting.)"""
+        data = await self._request("GET", "/v1/builds", params={
+            "filter[app]": app_id,
+            "filter[preReleaseVersion.version]": version_string,
+            "filter[expired]": "false",
+            "sort": "-uploadedDate",
+            "limit": "1",
+        })
+        builds = data.get("data", [])
+        if not builds:
+            return None
+        b = builds[0]
+        return {"id": b["id"], "state": b.get("attributes", {}).get("processingState")}
+
+    async def attach_build(self, version_id: str, build_id: str) -> None:
+        """Point the version's to-one build relationship at `build_id` (204 No
+        Content). Idempotent: re-PATCHing the same build is a no-op for Apple."""
+        await self._request(
+            "PATCH", f"/v1/appStoreVersions/{version_id}/relationships/build",
+            json={"data": {"type": "builds", "id": build_id}})
+
+    async def ensure_build_selected(self, app_id: str, version_id: str,
+                                    version_string: str) -> str | None:
+        """Guarantee the version has a build attached, selecting the latest VALID
+        one when it does not. Returns the attached build id, or None when no VALID
+        build exists to attach (binary not uploaded, or still processing)."""
+        current = await self.version_build_id(version_id)
+        if current:
+            return current
+        build_id = await self.latest_valid_build(app_id, version_string)
+        if build_id:
+            await self.attach_build(version_id, build_id)
+        return build_id
+
     # ---- review submission (behind the manual gate) -----------------------
 
     # A submission in any of these states blocks creating another one for the
@@ -834,6 +934,11 @@ class AscClient:
                     "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}},
                 },
             }})
+            # Adding the item is asynchronous on Apple's side: the version settles
+            # into READY_FOR_REVIEW a beat later, and submitting before it does
+            # races into a 409. fastlane's submit_for_review waits out exactly this
+            # window (deliver/submit_for_review.rb) before submitting; mirror it.
+            await self._await_review_ready(version_id)
         # A reviewSubmission is a draft until this PATCH — without it the
         # version never reaches App Review and --wait polls forever.
         await self._request("PATCH", f"/v1/reviewSubmissions/{submission_id}", json={"data": {
@@ -841,3 +946,22 @@ class AscClient:
             "attributes": {"submitted": True},
         }})
         return submission_id
+
+    # The state a version reaches once its review-submission item is accepted and
+    # it is ready to be submitted — fastlane polls for exactly this.
+    REVIEW_READY_STATE = "READY_FOR_REVIEW"
+
+    async def _await_review_ready(self, version_id: str) -> str | None:
+        """Poll appVersionState until READY_FOR_REVIEW, mirroring fastlane's
+        10 x 15s loop. Returns the state seen; on exhaustion it returns the last
+        (non-ready) state and lets the caller submit anyway, so a version that
+        never settles surfaces Apple's real, specific error on the submit PATCH
+        rather than being silently blocked here."""
+        state = None
+        for attempt in range(self._review_ready_attempts):
+            state = await self.app_version_state(version_id)
+            if state == self.REVIEW_READY_STATE:
+                return state
+            if attempt < self._review_ready_attempts - 1:
+                await self._sleep(self._review_ready_interval)
+        return state

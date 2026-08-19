@@ -12,6 +12,7 @@ import asyncio
 import json
 import sys
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Config
@@ -25,7 +26,7 @@ from .execution.jobs import Job, JobStore, Status
 from .execution.phase_runner import Handler, Phase
 from .execution.phase_runner import run as run_phases
 from .execution.plan import to_deploy_plan
-from .execution.poller import poll_until_ready
+from .execution.poller import poll_until_ready, wait_for_build_valid
 from .generation.graph import LLMClient, run_manufacture
 from .generation.llm.nvidia_client import NvidiaClient, NvidiaError
 from .generation.llm.pool import KeyPool
@@ -316,11 +317,68 @@ async def deploy_stage(
     return await run_phases(job_id, store, handlers, max_attempts_per_phase)
 
 
+async def _ensure_build_attached(client, app_id: str, version_id: str, version_string: str,
+                                 *, wait: bool, interval: float, timeout: float) -> str | None:
+    """Attach a submittable build to the version, mirroring fastlane's
+    select_build: pick the newest VALID build, and — when the only build is still
+    PROCESSING and `wait` is set — poll until it finishes (fastlane's
+    wait_for_build_processing) before attaching. Returns None on success, or a
+    precise reason string naming the exact blocker (never uploaded / still
+    processing / failed) so the caller halts with that instead of Apple's opaque
+    'the build ... was not found' 409."""
+    if await client.ensure_build_selected(app_id, version_id, version_string):
+        return None  # already attached, or a VALID build was just attached
+    # No VALID build to attach — diagnose the newest build's state precisely.
+    build = await client.newest_build(app_id, version_string)
+    if wait and build and build.get("state") == "PROCESSING":
+        build = await wait_for_build_valid(client, app_id, version_string, interval, timeout)
+        if build and build.get("state") == "VALID":
+            await client.attach_build(version_id, build["id"])
+            return None
+    if build is None:
+        return (f"no build uploaded for version {version_string} — a review submission "
+                f"needs a binary, which no API can upload; build and upload it via "
+                f"Xcode/Transporter, then re-run submit")
+    if build.get("state") == "PROCESSING":
+        return (f"build {build['id']} for version {version_string} is still PROCESSING "
+                f"(Apple has not finished processing the upload) — re-run submit once it "
+                f"is VALID, or pass --wait to block until it finishes")
+    return (f"build {build['id']} for version {version_string} is {build.get('state')} "
+            f"(not VALID) — upload a new build via Xcode/Transporter, then re-run submit")
+
+
+async def _submit_preflight(client, app_id: str, version_id: str, plan: dict,
+                            *, wait: bool, interval: float, timeout: float) -> None:
+    """Verify the two prerequisites Apple enforces for a review submission, so a
+    missing one surfaces as a precise halt instead of the opaque 409 the
+    reviewSubmissionItems POST would otherwise raise ("the build ... was not
+    found", "the appStoreReviewDetail ... was not found"). A processed build is
+    selected automatically (fastlane's select_build); nothing here can upload a
+    binary."""
+    version_string = plan["version"]["versionString"]
+    reasons: list[str] = []
+    build_problem = await _ensure_build_attached(
+        client, app_id, version_id, version_string,
+        wait=wait, interval=interval, timeout=timeout)
+    if build_problem:
+        reasons.append(build_problem)
+    if not await client.has_review_details(version_id):
+        reasons.append(
+            "appStoreReviewDetail is missing — review.contact_first_name, "
+            "contact_last_name, contact_email and contact_phone (international "
+            "format, e.g. +91 ...) were incomplete during deploy so it was skipped; "
+            "fill them in the input, re-run deploy, then submit")
+    if reasons:
+        raise PipelineHalt("submit", reasons)
+
+
 async def submit_stage(client, job: Job, *, wait: bool, interval: float, timeout: float):
     p = job.payload
     app_id, version_id = p.get("app_id"), p.get("version_id")
     if not (app_id and version_id):
         raise PipelineHalt("submit", ["deploy did not record app_id/version_id — run deploy first"])
+    await _submit_preflight(client, app_id, version_id, p["plan"],
+                            wait=wait, interval=interval, timeout=timeout)
     submission_id = await client.create_review_submission(app_id, p["plan"]["platform"], version_id)
     state = await poll_until_ready(client, version_id, interval, timeout) if wait else None
     return submission_id, state
@@ -328,3 +386,72 @@ async def submit_stage(client, job: Job, *, wait: bool, interval: float, timeout
 
 def job_succeeded(job: Job) -> bool:
     return job.status is Status.DONE
+
+
+# appVersionState buckets, verified against resources/openapi/latest.json
+# (AppVersionState, 15 values — all are classified here, nothing falls through).
+# Editable: the version can still be changed and is not yet submitted.
+_EDITABLE_VERSION_STATES = frozenset({
+    "PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "REJECTED",
+    "METADATA_REJECTED", "INVALID_BINARY",
+})
+# The item is on a review submission and the version is ready to be submitted,
+# but the submit itself has not happened — only the submit step remains.
+_READY_TO_SUBMIT_STATES = frozenset({"READY_FOR_REVIEW"})
+# Already submitted / in Apple's hands / superseded: re-submitting is neither
+# needed nor allowed.
+_IN_FLIGHT_VERSION_STATES = frozenset({
+    "WAITING_FOR_REVIEW", "IN_REVIEW", "PENDING_APPLE_RELEASE",
+    "PENDING_DEVELOPER_RELEASE", "PROCESSING_FOR_DISTRIBUTION",
+    "READY_FOR_DISTRIBUTION", "ACCEPTED", "WAITING_FOR_EXPORT_COMPLIANCE",
+    "REPLACED_WITH_NEW_VERSION",
+})
+
+
+@dataclass
+class Progress:
+    """Where a version already is in App Store Connect, and the entry point that
+    implies. entry is one of:
+      FRESH  — no app record yet: full manufacture -> deploy -> submit.
+      DEPLOY — app exists, version missing or still editable: full path (the
+               deploy reconciles are no-ops for whatever is already correct).
+      SUBMIT — version is READY_FOR_REVIEW: skip manufacture + deploy, submit only.
+      DONE   — version already submitted / in review / live: nothing to do.
+    """
+    entry: str
+    app_id: str | None
+    version_id: str | None
+    state: str | None
+
+    def describe(self) -> str:
+        if self.entry == "FRESH":
+            return "no app record — full create + deploy + submit"
+        if self.entry == "DEPLOY":
+            where = f"version {self.state}" if self.state else "version not created yet"
+            return f"app exists, {where} — deploy (reconcile) + submit"
+        if self.entry == "SUBMIT":
+            return "version READY_FOR_REVIEW — submit only (skipping manufacture + deploy)"
+        return f"version {self.state} — already submitted; nothing to do"
+
+
+async def assess_progress(asc: AscClient, bundle_id: str, platform: str,
+                          version_string: str) -> Progress:
+    """Read App Store Connect to decide where an E2E run should start, so an
+    interrupted or repeated run skips work that is already done. The deploy
+    handlers are idempotent reconciles, so DEPLOY re-runs converge rather than
+    duplicate; this adds the coarse skips (whole manufacture/deploy/submit) that
+    reconciling alone cannot make."""
+    app_id = await asc.find_app_id(bundle_id)
+    if app_id is None:
+        return Progress("FRESH", None, None, None)
+    found = await asc.version_for(app_id, platform, version_string)
+    if found is None:
+        return Progress("DEPLOY", app_id, None, None)   # app exists, version not yet
+    version_id, state = found
+    if state in _IN_FLIGHT_VERSION_STATES:
+        return Progress("DONE", app_id, version_id, state)
+    if state in _READY_TO_SUBMIT_STATES:
+        return Progress("SUBMIT", app_id, version_id, state)
+    # Editable, or an unrecognized/None state: the safe move is the full deploy +
+    # submit — reconciling can only skip no-ops, never over-write correct data.
+    return Progress("DEPLOY", app_id, version_id, state)

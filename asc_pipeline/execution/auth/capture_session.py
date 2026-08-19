@@ -22,9 +22,21 @@ Why this shape (all verified 2026-08-14, not guessed):
   lower-risk and longer-lived.
 
 CDP mechanics: GET http://127.0.0.1:<port>/json/version for the browser-level
-webSocketDebuggerUrl, then one `Network.getAllCookies` call on that target
-returns every cookie (including HttpOnly like myacinfo, and session cookies)
+webSocketDebuggerUrl, then one `Storage.getCookies` call on that target returns
+every cookie (including HttpOnly like myacinfo, and in-memory session cookies)
 already decrypted by Chrome — no keyring, no v11/App-Bound-Encryption decrypt.
+
+Attach-first, launch-second: before spawning our dedicated profile we probe for
+an already-running DevTools endpoint (either one we launched on a prior run, or
+one the operator points us at via $CHROME_DEBUG_URL) and reuse it. So if a debug
+Chrome is already live, we read its CURRENT session dynamically instead of
+starting a second window. Attaching to the user's *default* profile is still
+impossible — Chrome 136+ ignores --remote-debugging-port there — which is why the
+on-disk reader (chrome_session.py) remains the path that reads the everyday
+browser; this module covers the debug-port-enabled profiles.
+
+Every capture here is freshness-gated on session_status (the itctx-expiry check),
+so a stale/dead cookie left in a profile is never written as if it were live.
 
 Output is the same storageState shape session.py's cookie_header() reads, so
 nothing downstream changes.
@@ -34,6 +46,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -107,6 +120,65 @@ async def _browser_ws_url(port: int, *, connect_timeout: float = 20.0) -> str:
             await asyncio.sleep(0.3)
 
 
+async def _endpoint_to_ws(base: str, *, timeout: float = 3.0) -> str | None:
+    """Resolve `base` to a browser webSocketDebuggerUrl, or None if nothing is
+    reachable there. `base` may be a ws://…/wss:// URL (used as-is), or an
+    http host / host:port / full http URL whose /json/version is queried. One
+    quick probe, never blocks — used to ATTACH to an already-running endpoint."""
+    if base.startswith(("ws://", "wss://")):
+        return base
+    if not base.startswith("http"):
+        base = f"http://{base}"
+    base = base.rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as http:
+            r = await http.get(f"{base}/json/version")
+            if r.status_code == 200:
+                return r.json().get("webSocketDebuggerUrl") or None
+    except (httpx.HTTPError, ValueError):
+        return None
+    return None
+
+
+def _debug_endpoint_from_env() -> str | None:
+    """A DevTools endpoint the operator points us at via $CHROME_DEBUG_URL — a
+    ws:// URL or an http host:port. This is the escape hatch for reading a debug
+    Chrome the operator started themselves, on any profile and any port."""
+    return (os.environ.get("CHROME_DEBUG_URL") or "").strip() or None
+
+
+async def _resolve_ws_url(port: int, *, launch: bool, user_data_dir: str | Path,
+                          connect_timeout: float = 20.0
+                          ) -> tuple[str, subprocess.Popen | None]:
+    """Return (browser_ws_url, launched_proc) for a DevTools target, attaching to
+    a running endpoint when one exists and only launching our dedicated profile as
+    a last resort.
+
+    Order, each step reading the CURRENT session of whatever it attaches to:
+      1. $CHROME_DEBUG_URL — a debug Chrome the operator started themselves;
+      2. an already-running endpoint on `port` (one we launched earlier, still up);
+      3. launch our dedicated profile on `port` and wait for it to come up.
+
+    launched_proc is non-None only for step 3, so the caller knows whether it owns
+    the browser it must (or must not) reap.
+    """
+    env = _debug_endpoint_from_env()
+    if env:
+        ws = await _endpoint_to_ws(env)
+        if ws:
+            return ws, None
+        raise SessionAuthUnavailable(
+            f"CHROME_DEBUG_URL={env!r} is set but no DevTools endpoint answered "
+            f"there — start Chrome with --remote-debugging-port and a non-default "
+            f"--user-data-dir, or unset it to use the managed profile")
+    ws = await _endpoint_to_ws(f"127.0.0.1:{port}")
+    if ws:
+        return ws, None
+    proc = launch_debug_chrome(user_data_dir, port) if launch else None
+    ws = await _browser_ws_url(port, connect_timeout=connect_timeout)
+    return ws, proc
+
+
 async def _get_all_cookies(ws_url: str) -> list[dict]:
     """One CDP `Storage.getCookies` round-trip on the browser target. Returns
     Chrome's already-decrypted cookie records (name/value/domain/path/expires/
@@ -156,18 +228,27 @@ def _to_storage_state(cookies: list[dict]) -> dict:
     return {"cookies": out}
 
 
-async def _await_login(port: int, *, login_timeout: float) -> list[dict]:
-    """Poll cookies until the auth cookie appears (login+2FA done), or time out."""
-    ws_url = await _browser_ws_url(port)
+async def _await_login(ws_url: str, *, login_timeout: float) -> list[dict]:
+    """Poll cookies until a VALID App Store Connect session exists, or time out.
+
+    Gates on `session_status` — login+2FA done AND the itctx session still fresh —
+    NOT on the mere presence of `myacinfo`. Presence alone is the exact bug that
+    lets a stale/dead `myacinfo` left in the profile be captured the instant we
+    connect and written as if it were a live session (the next Iris call then
+    401s). Waiting for validity means a required re-login actually has to complete
+    before we accept anything, and a fresh login is detected within one poll.
+    """
     deadline = time.monotonic() + login_timeout
+    reason = "no cookies read yet"
     while True:
         apple = _apple_cookies(await _get_all_cookies(ws_url))
-        if any(c["name"] == _AUTH_COOKIE for c in apple):
+        ok, reason = session_status(apple)
+        if ok:
             return apple
         if time.monotonic() >= deadline:
             raise SessionAuthUnavailable(
-                f"timed out after {login_timeout:.0f}s waiting for App Store "
-                f"Connect login ({_AUTH_COOKIE} cookie never appeared)")
+                f"timed out after {login_timeout:.0f}s waiting for a valid App "
+                f"Store Connect login ({reason})")
         await asyncio.sleep(2.0)
 
 
@@ -183,13 +264,16 @@ async def capture_session(
     write the captured apple.com cookies to `out_path` as storageState. Returns
     the number of cookies written.
 
-    launch=False attaches to an already-running debug Chrome instead of starting
-    one (used by tests, and when the operator prefers to open the browser
-    themselves).
+    An already-running debug endpoint is attached to before anything is launched
+    (see _resolve_ws_url): $CHROME_DEBUG_URL, then a live endpoint on `port`. So a
+    debug Chrome that is already open has its CURRENT session read dynamically.
+    launch=False skips the launch entirely (used by tests, and when the operator
+    opens the browser themselves).
     """
-    proc = launch_debug_chrome(user_data_dir, port) if launch else None
+    ws_url, proc = await _resolve_ws_url(port, launch=launch,
+                                         user_data_dir=user_data_dir)
     try:
-        apple = await _await_login(port, login_timeout=login_timeout)
+        apple = await _await_login(ws_url, login_timeout=login_timeout)
     finally:
         # Leave the browser open on success so the persistent profile keeps the
         # long-lived session for the next run; only reap it if we launched it and
@@ -214,20 +298,19 @@ async def capture_session(
 # same nil as the interactive capture above.
 
 
-async def _await_trusted_refresh(port: int, *, refresh_timeout: float) -> list[dict]:
+async def _await_trusted_refresh(ws_url: str, *, refresh_timeout: float) -> list[dict]:
     """Poll cookies from a relaunched trusted profile until Apple has re-minted a
     VALID session, then return the apple.com cookies.
 
-    Unlike `_await_login`, this never waits on a human. It waits on
-    `session_status` — the itctx-freshness check — not on the mere presence of
-    `myacinfo`: a stale `myacinfo` left in the profile is exactly the state we
-    are refreshing away from, so presence alone would falsely report success. A
-    still-trusted profile goes valid within a few seconds. If nothing valid
-    appears within `refresh_timeout`, the ~30-day device trust has lapsed and an
-    interactive 2FA login is required — surfaced as SessionAuthUnavailable so the
-    caller falls back to that.
+    Like `_await_login`, this waits on `session_status` — the itctx-freshness
+    check — not on the mere presence of `myacinfo`: a stale `myacinfo` left in the
+    profile is exactly the state we are refreshing away from, so presence alone
+    would falsely report success. Unlike `_await_login`, it never waits on a
+    human. A still-trusted profile goes valid within a few seconds. If nothing
+    valid appears within `refresh_timeout`, the ~30-day device trust has lapsed
+    and an interactive 2FA login is required — surfaced as SessionAuthUnavailable
+    so the caller falls back to that.
     """
-    ws_url = await _browser_ws_url(port)
     deadline = time.monotonic() + refresh_timeout
     reason = "no cookies read yet"
     while True:
@@ -258,12 +341,14 @@ async def refresh_trusted_session(
     SessionAuthUnavailable if the profile is not (or is no longer) trusted, which
     is the signal to fall back to an interactive login.
 
-    launch=False attaches to an already-running debug Chrome (tests, or when the
-    operator opened the profile themselves) instead of starting one.
+    An already-running debug endpoint is attached to before anything is launched
+    ($CHROME_DEBUG_URL, then a live endpoint on `port`); launch=False skips the
+    launch entirely (tests, or when the operator opened the profile themselves).
     """
-    proc = launch_debug_chrome(user_data_dir, port) if launch else None
+    ws_url, proc = await _resolve_ws_url(port, launch=launch,
+                                         user_data_dir=user_data_dir)
     try:
-        apple = await _await_trusted_refresh(port, refresh_timeout=refresh_timeout)
+        apple = await _await_trusted_refresh(ws_url, refresh_timeout=refresh_timeout)
     finally:
         # We launched this Chrome only to trigger the refresh; the trust lives in
         # the on-disk profile, not the process, so reaping it now is safe and
