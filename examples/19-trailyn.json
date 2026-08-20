@@ -1,0 +1,101 @@
+{
+  "app": {
+    "bundle_id": "ds.trailyn.com",
+    "sku": "TRAILYN-IOS-019",
+    "primary_category": "HEALTH_AND_FITNESS",
+    "version_string": "1.0.0",
+    "copyright": "2026 Beetonz Infotech",
+    "primary_locale": "en-US",
+    "platform": "IOS",
+    "name": "Trailyn Hike Tracker",
+    "user_access": "FULL"
+  },
+  "concept": {
+    "pitch": "A hiking tracker that records your route with GPS and shows distance, elevation gain, pace, and time on a live map that keeps working with no cell signal. Recorded hikes are stored on the device with a month-by-month log and personal records; there is no account and routes are not uploaded. Free records 3 hikes per month; Premium is unlimited and adds GPX export and a route line over offline map tiles you download in advance.",
+    "features": [
+      "GPS route recording with distance, elevation gain, and pace",
+      "works with no cell signal; routes stay on the device",
+      "month-by-month hike log with personal records",
+      "GPX export of any recorded hike (Premium)",
+      "offline map tiles downloaded in advance (Premium)"
+    ],
+    "audience": "day hikers who want their routes and stats without an account or a social feed",
+    "tone": "clear, friendly",
+    "changelog": []
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://beetonz.com/apps/trailyn",
+    "support_url": "https://beetonz.com/apps/trailyn/support",
+    "privacy_policy_url": "https://beetonz.com/apps/trailyn/privacy-policy",
+    "privacy_choices_url": ""
+  },
+  "privacy": {
+    "collects_data": false,
+    "collected": []
+  },
+  "review": {
+    "contact_first_name": "Krish",
+    "contact_last_name": "Dabhi",
+    "contact_email": "krishdabhi.beetonz@gmail.com",
+    "contact_phone": "",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "monetization": {
+    "subscription_plans": [
+      "Monthly",
+      "Yearly"
+    ],
+    "one_time_purchases": [
+      "Lifetime Premium"
+    ],
+    "terms_url": "https://beetonz.com/apps/trailyn/terms",
+    "privacy_url": "https://beetonz.com/apps/trailyn/privacy-policy"
+  },
+  "products": {
+    "base_territory": "USA",
+    "in_app_purchases": [
+      {
+        "name": "Lifetime Premium",
+        "product_id": "ds.trailyn.lifetime",
+        "type": "NON_CONSUMABLE",
+        "price": "59.99"
+      }
+    ],
+    "subscription_group": "Trailyn Premium",
+    "subscriptions": [
+      {
+        "name": "Pro Monthly",
+        "product_id": "ds.trailyn.pro.monthly",
+        "period": "ONE_MONTH",
+        "price": "4.99"
+      },
+      {
+        "name": "Pro Yearly",
+        "product_id": "ds.trailyn.pro.yearly",
+        "period": "ONE_YEAR",
+        "price": "29.99"
+      }
+    ]
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": false
+  }
+}

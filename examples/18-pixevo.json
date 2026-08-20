@@ -1,0 +1,108 @@
+{
+  "app": {
+    "bundle_id": "ds.pixevo.com",
+    "sku": "PIXEVO-IOS-018",
+    "primary_category": "PHOTO_AND_VIDEO",
+    "version_string": "1.0.0",
+    "copyright": "2026 Beetonz Infotech",
+    "primary_locale": "en-US",
+    "platform": "IOS",
+    "name": "Pixevo Photo Compressor",
+    "user_access": "FULL"
+  },
+  "concept": {
+    "pitch": "A photo compressor that shrinks images on the device before you share or store them. Pick photos, choose a quality level or a target file size, and get compressed copies with a before/after size comparison — originals are never modified and nothing is uploaded. Batch mode handles up to 100 photos at once, with optional resize to exact pixel dimensions and HEIC-to-JPEG conversion. Free compresses 5 photos per day; Pro is unlimited.",
+    "features": [
+      "compress photos on the device; nothing is uploaded",
+      "target a quality level or an exact file size",
+      "batch mode for up to 100 photos at once",
+      "resize to exact pixel dimensions and convert HEIC to JPEG",
+      "before/after size comparison; originals are never touched"
+    ],
+    "audience": "people freeing up storage or shrinking photos to meet upload size limits",
+    "tone": "clear, friendly",
+    "changelog": []
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://beetonz.com/apps/pixevo",
+    "support_url": "https://beetonz.com/apps/pixevo/support",
+    "privacy_policy_url": "https://beetonz.com/apps/pixevo/privacy-policy",
+    "privacy_choices_url": ""
+  },
+  "privacy": {
+    "collects_data": false,
+    "collected": []
+  },
+  "review": {
+    "contact_first_name": "Krish",
+    "contact_last_name": "Dabhi",
+    "contact_email": "krishdabhi.beetonz@gmail.com",
+    "contact_phone": "",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "monetization": {
+    "subscription_plans": [
+      "Monthly",
+      "Yearly"
+    ],
+    "one_time_purchases": [
+      "Remove Ads",
+      "Lifetime Pro"
+    ],
+    "terms_url": "https://beetonz.com/apps/pixevo/terms",
+    "privacy_url": "https://beetonz.com/apps/pixevo/privacy-policy"
+  },
+  "products": {
+    "base_territory": "USA",
+    "in_app_purchases": [
+      {
+        "name": "Remove Ads",
+        "product_id": "ds.pixevo.removeads",
+        "type": "NON_CONSUMABLE",
+        "price": "1.99"
+      },
+      {
+        "name": "Lifetime Pro",
+        "product_id": "ds.pixevo.lifetime",
+        "type": "NON_CONSUMABLE",
+        "price": "19.99"
+      }
+    ],
+    "subscription_group": "Pixevo Pro",
+    "subscriptions": [
+      {
+        "name": "Pro Monthly",
+        "product_id": "ds.pixevo.pro.monthly",
+        "period": "ONE_MONTH",
+        "price": "2.99"
+      },
+      {
+        "name": "Pro Yearly",
+        "product_id": "ds.pixevo.pro.yearly",
+        "period": "ONE_YEAR",
+        "price": "17.99"
+      }
+    ]
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": false
+  }
+}

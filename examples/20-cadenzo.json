@@ -1,0 +1,101 @@
+{
+  "app": {
+    "bundle_id": "ds.cadenzo.com",
+    "sku": "CADENZO-IOS-020",
+    "primary_category": "MUSIC",
+    "version_string": "1.0.0",
+    "copyright": "2026 Beetonz Infotech",
+    "primary_locale": "en-US",
+    "platform": "IOS",
+    "name": "Cadenzo Tuner & Metronome",
+    "user_access": "FULL"
+  },
+  "concept": {
+    "pitch": "A chromatic tuner and metronome for practicing musicians. The tuner listens through the microphone and shows the detected note with a cents-offset needle; audio is analyzed live on the device and never recorded. The metronome covers 30 to 260 BPM with tap tempo, accent patterns, and simple and compound time signatures. Free includes the tuner and metronome with a banner ad; Pro removes ads and adds practice setlists and a session timer.",
+    "features": [
+      "chromatic tuner with a cents-offset needle",
+      "audio analyzed live on the device, never recorded",
+      "metronome from 30 to 260 BPM with tap tempo",
+      "accent patterns and simple and compound time signatures",
+      "Pro adds practice setlists and a session timer"
+    ],
+    "audience": "guitarists, violinists, and band students who practice daily",
+    "tone": "clear, friendly",
+    "changelog": []
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://beetonz.com/apps/cadenzo",
+    "support_url": "https://beetonz.com/apps/cadenzo/support",
+    "privacy_policy_url": "https://beetonz.com/apps/cadenzo/privacy-policy",
+    "privacy_choices_url": ""
+  },
+  "privacy": {
+    "collects_data": false,
+    "collected": []
+  },
+  "review": {
+    "contact_first_name": "Krish",
+    "contact_last_name": "Dabhi",
+    "contact_email": "krishdabhi.beetonz@gmail.com",
+    "contact_phone": "",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "monetization": {
+    "subscription_plans": [
+      "Monthly",
+      "Yearly"
+    ],
+    "one_time_purchases": [
+      "Remove Ads"
+    ],
+    "terms_url": "https://beetonz.com/apps/cadenzo/terms",
+    "privacy_url": "https://beetonz.com/apps/cadenzo/privacy-policy"
+  },
+  "products": {
+    "base_territory": "USA",
+    "in_app_purchases": [
+      {
+        "name": "Remove Ads",
+        "product_id": "ds.cadenzo.removeads",
+        "type": "NON_CONSUMABLE",
+        "price": "2.99"
+      }
+    ],
+    "subscription_group": "Cadenzo Pro",
+    "subscriptions": [
+      {
+        "name": "Pro Monthly",
+        "product_id": "ds.cadenzo.pro.monthly",
+        "period": "ONE_MONTH",
+        "price": "3.99"
+      },
+      {
+        "name": "Pro Yearly",
+        "product_id": "ds.cadenzo.pro.yearly",
+        "period": "ONE_YEAR",
+        "price": "19.99"
+      }
+    ]
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": false
+  }
+}

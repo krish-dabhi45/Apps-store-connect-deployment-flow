@@ -1,0 +1,101 @@
+{
+  "app": {
+    "bundle_id": "ds.habitro.com",
+    "sku": "HABITRO-IOS-024",
+    "primary_category": "PRODUCTIVITY",
+    "version_string": "1.0.0",
+    "copyright": "2026 Beetonz Infotech",
+    "primary_locale": "en-US",
+    "platform": "IOS",
+    "name": "Habitro Habit Tracker",
+    "user_access": "FULL"
+  },
+  "concept": {
+    "pitch": "A habit tracker built around one-tap daily check-ins. Create a habit, choose which days it repeats, and tap to check in; streaks, a month-grid history, and a completion-rate chart show progress. Reminders fire at the time you set per habit, and a home-screen widget shows today's habits with tap-to-complete. Data stays on the device. Free tracks 3 habits; Pro is unlimited and adds notes per check-in and CSV export.",
+    "features": [
+      "one-tap daily check-ins with streaks",
+      "month-grid history and completion-rate chart per habit",
+      "per-habit reminder times and repeat days",
+      "home-screen widget with tap-to-complete",
+      "3 free habits; Pro adds unlimited habits, notes, and CSV export"
+    ],
+    "audience": "people building routines like reading, stretching, or drinking water",
+    "tone": "clear, friendly",
+    "changelog": []
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://beetonz.com/apps/habitro",
+    "support_url": "https://beetonz.com/apps/habitro/support",
+    "privacy_policy_url": "https://beetonz.com/apps/habitro/privacy-policy",
+    "privacy_choices_url": ""
+  },
+  "privacy": {
+    "collects_data": false,
+    "collected": []
+  },
+  "review": {
+    "contact_first_name": "Krish",
+    "contact_last_name": "Dabhi",
+    "contact_email": "krishdabhi.beetonz@gmail.com",
+    "contact_phone": "",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "monetization": {
+    "subscription_plans": [
+      "Monthly",
+      "Yearly"
+    ],
+    "one_time_purchases": [
+      "Lifetime Pro"
+    ],
+    "terms_url": "https://beetonz.com/apps/habitro/terms",
+    "privacy_url": "https://beetonz.com/apps/habitro/privacy-policy"
+  },
+  "products": {
+    "base_territory": "USA",
+    "in_app_purchases": [
+      {
+        "name": "Lifetime Pro",
+        "product_id": "ds.habitro.lifetime",
+        "type": "NON_CONSUMABLE",
+        "price": "29.99"
+      }
+    ],
+    "subscription_group": "Habitro Pro",
+    "subscriptions": [
+      {
+        "name": "Pro Monthly",
+        "product_id": "ds.habitro.pro.monthly",
+        "period": "ONE_MONTH",
+        "price": "2.99"
+      },
+      {
+        "name": "Pro Yearly",
+        "product_id": "ds.habitro.pro.yearly",
+        "period": "ONE_YEAR",
+        "price": "17.99"
+      }
+    ]
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": false
+  }
+}

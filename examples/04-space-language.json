@@ -1,0 +1,128 @@
+{
+  "app": {
+    "bundle_id": "ds.spacelanguage.com",
+    "sku": "SPACELANGUAGE-IOS-004",
+    "primary_category": "EDUCATION",
+    "version_string": "1.0.0",
+    "copyright": "2026 Beetonz Infotech",
+    "primary_locale": "en-US",
+    "platform": "IOS",
+    "name": "Nyxora Space Language",
+    "user_access": "FULL"
+  },
+  "concept": {
+    "pitch": "A space-themed language-learning game for kids: short missions teach vocabulary and simple sentences through matching, listening and speaking games, with progress shown as a journey across the solar system.",
+    "features": [
+      "vocabulary and sentence missions in short daily sessions",
+      "listening and speaking games with instant feedback",
+      "progress map across planets to keep kids motivated",
+      "no ads and no external links"
+    ],
+    "audience": "parents of primary-school children starting a second language",
+    "tone": "clear, friendly",
+    "changelog": []
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://beetonz.com/apps/space-language",
+    "support_url": "https://beetonz.com/apps/space-language/support",
+    "privacy_policy_url": "https://beetonz.com/apps/space-language/privacy-policy",
+    "privacy_choices_url": ""
+  },
+  "privacy": {
+    "collects_data": false,
+    "collected": []
+  },
+  "review": {
+    "contact_first_name": "Krish",
+    "contact_last_name": "Dabhi",
+    "contact_email": "krishdabhi.beetonz@gmail.com",
+    "contact_phone": "",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": false
+  },
+  "monetization": {
+    "subscription_plans": [
+      "Weekly",
+      "Monthly",
+      "Every 3 months",
+      "Every 6 months",
+      "Yearly"
+    ],
+    "one_time_purchases": [
+      "Unlock All Missions",
+      "Extra Practice Pack"
+    ],
+    "terms_url": "https://beetonz.com/apps/space-language/terms",
+    "privacy_url": "https://beetonz.com/apps/space-language/privacy-policy"
+  },
+  "products": {
+    "base_territory": "USA",
+    "in_app_purchases": [
+      {
+        "name": "Unlock All Missions",
+        "product_id": "ds.spacelanguage.allmissions",
+        "type": "NON_CONSUMABLE",
+        "price": "12.99"
+      },
+      {
+        "name": "Extra Practice Pack",
+        "product_id": "ds.spacelanguage.practicepack",
+        "type": "NON_CONSUMABLE",
+        "price": "4.99"
+      }
+    ],
+    "subscription_group": "Space Language Plus",
+    "subscriptions": [
+      {
+        "name": "Learner Weekly",
+        "product_id": "ds.spacelanguage.week",
+        "period": "ONE_WEEK",
+        "price": "2.99"
+      },
+      {
+        "name": "Learner Monthly",
+        "product_id": "ds.spacelanguage.month",
+        "period": "ONE_MONTH",
+        "price": "6.99"
+      },
+      {
+        "name": "Learner 3-Month",
+        "product_id": "ds.spacelanguage.quarter",
+        "period": "THREE_MONTHS",
+        "price": "17.99"
+      },
+      {
+        "name": "Learner 6-Month",
+        "product_id": "ds.spacelanguage.halfyear",
+        "period": "SIX_MONTHS",
+        "price": "29.99"
+      },
+      {
+        "name": "Learner Yearly",
+        "product_id": "ds.spacelanguage.year",
+        "period": "ONE_YEAR",
+        "price": "44.99"
+      }
+    ]
+  }
+}

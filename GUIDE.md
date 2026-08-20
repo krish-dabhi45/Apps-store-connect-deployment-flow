@@ -484,7 +484,7 @@ Without a captured session it halts for a human rather than sending a doomed cal
 
 ---
 
-## 6. Web dashboard **[NOW, live-verified]**
+## 6. Web dashboard **[verified]**
 
 A browser form that composes `input.json`, validates it, and launches
 `run_pipeline.py`. It is a thin layer over section 5 — same contract, same

@@ -1,0 +1,101 @@
+{
+  "app": {
+    "bundle_id": "ds.sonarix.com",
+    "sku": "SONARIX-IOS-016",
+    "primary_category": "UTILITIES",
+    "version_string": "1.0.0",
+    "copyright": "2026 Beetonz Infotech",
+    "primary_locale": "en-US",
+    "platform": "IOS",
+    "name": "Sonarix Sound Meter",
+    "user_access": "FULL"
+  },
+  "concept": {
+    "pitch": "A sound-level meter that uses the microphone to show live decibel readings with average, minimum, and peak values, plus a reference list of what each level compares to (30 dB library, 90 dB lawn mower). Audio is processed on the device in real time and never recorded or uploaded. Free with a banner ad; Pro removes ads and unlocks measurement history with CSV export and a calibration offset for external mics.",
+    "features": [
+      "live decibel meter with average, minimum, and peak",
+      "audio is processed on the device and never recorded",
+      "reference chart comparing readings to everyday sounds",
+      "measurement history with CSV export (Pro)",
+      "calibration offset for external microphones (Pro)"
+    ],
+    "audience": "people checking noise at work, at home, or at events against safe-hearing levels",
+    "tone": "clear, friendly",
+    "changelog": []
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://beetonz.com/apps/sonarix",
+    "support_url": "https://beetonz.com/apps/sonarix/support",
+    "privacy_policy_url": "https://beetonz.com/apps/sonarix/privacy-policy",
+    "privacy_choices_url": ""
+  },
+  "privacy": {
+    "collects_data": false,
+    "collected": []
+  },
+  "review": {
+    "contact_first_name": "Krish",
+    "contact_last_name": "Dabhi",
+    "contact_email": "krishdabhi.beetonz@gmail.com",
+    "contact_phone": "",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "monetization": {
+    "subscription_plans": [
+      "Monthly",
+      "Yearly"
+    ],
+    "one_time_purchases": [
+      "Remove Ads"
+    ],
+    "terms_url": "https://beetonz.com/apps/sonarix/terms",
+    "privacy_url": "https://beetonz.com/apps/sonarix/privacy-policy"
+  },
+  "products": {
+    "base_territory": "USA",
+    "in_app_purchases": [
+      {
+        "name": "Remove Ads",
+        "product_id": "ds.sonarix.removeads",
+        "type": "NON_CONSUMABLE",
+        "price": "3.99"
+      }
+    ],
+    "subscription_group": "Sonarix Pro",
+    "subscriptions": [
+      {
+        "name": "Pro Monthly",
+        "product_id": "ds.sonarix.pro.monthly",
+        "period": "ONE_MONTH",
+        "price": "2.99"
+      },
+      {
+        "name": "Pro Yearly",
+        "product_id": "ds.sonarix.pro.yearly",
+        "period": "ONE_YEAR",
+        "price": "19.99"
+      }
+    ]
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": false
+  }
+}

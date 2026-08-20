@@ -1,0 +1,108 @@
+{
+  "app": {
+    "bundle_id": "ds.quirko.com",
+    "sku": "QUIRKO-IOS-027",
+    "primary_category": "UTILITIES",
+    "version_string": "1.0.0",
+    "copyright": "2026 Beetonz Infotech",
+    "primary_locale": "en-US",
+    "platform": "IOS",
+    "name": "Quirko QR Studio",
+    "user_access": "FULL"
+  },
+  "concept": {
+    "pitch": "A QR toolkit that scans and creates codes. The scanner reads QR codes and barcodes from the camera or from a saved image and keeps a scan history on the device. The creator makes QR codes for links, Wi-Fi login, contact cards, and plain text, with color and logo styling, exported as PNG or SVG at print resolution. Nothing is uploaded. Free with a banner ad and 3 saved codes; Pro removes ads and is unlimited.",
+    "features": [
+      "scan QR codes and barcodes from the camera or a saved image",
+      "create QR codes for links, Wi-Fi login, contact cards, and text",
+      "color and logo styling on generated codes",
+      "export as PNG or SVG at print resolution",
+      "scan history stays on the device; nothing is uploaded"
+    ],
+    "audience": "small-business owners printing codes and anyone scanning them daily",
+    "tone": "clear, friendly",
+    "changelog": []
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://beetonz.com/apps/quirko",
+    "support_url": "https://beetonz.com/apps/quirko/support",
+    "privacy_policy_url": "https://beetonz.com/apps/quirko/privacy-policy",
+    "privacy_choices_url": ""
+  },
+  "privacy": {
+    "collects_data": false,
+    "collected": []
+  },
+  "review": {
+    "contact_first_name": "Krish",
+    "contact_last_name": "Dabhi",
+    "contact_email": "krishdabhi.beetonz@gmail.com",
+    "contact_phone": "",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "monetization": {
+    "subscription_plans": [
+      "Monthly",
+      "Yearly"
+    ],
+    "one_time_purchases": [
+      "Remove Ads",
+      "Lifetime Pro"
+    ],
+    "terms_url": "https://beetonz.com/apps/quirko/terms",
+    "privacy_url": "https://beetonz.com/apps/quirko/privacy-policy"
+  },
+  "products": {
+    "base_territory": "USA",
+    "in_app_purchases": [
+      {
+        "name": "Remove Ads",
+        "product_id": "ds.quirko.removeads",
+        "type": "NON_CONSUMABLE",
+        "price": "2.99"
+      },
+      {
+        "name": "Lifetime Pro",
+        "product_id": "ds.quirko.lifetime",
+        "type": "NON_CONSUMABLE",
+        "price": "24.99"
+      }
+    ],
+    "subscription_group": "Quirko Pro",
+    "subscriptions": [
+      {
+        "name": "Pro Monthly",
+        "product_id": "ds.quirko.pro.monthly",
+        "period": "ONE_MONTH",
+        "price": "3.99"
+      },
+      {
+        "name": "Pro Yearly",
+        "product_id": "ds.quirko.pro.yearly",
+        "period": "ONE_YEAR",
+        "price": "19.99"
+      }
+    ]
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": false
+  }
+}

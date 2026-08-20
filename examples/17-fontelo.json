@@ -1,0 +1,122 @@
+{
+  "app": {
+    "bundle_id": "ds.fontelo.com",
+    "sku": "FONTELO-IOS-017",
+    "primary_category": "UTILITIES",
+    "version_string": "1.0.0",
+    "copyright": "2026 Beetonz Infotech",
+    "primary_locale": "en-US",
+    "platform": "IOS",
+    "name": "Fontselo Fonts Keyboard",
+    "user_access": "FULL"
+  },
+  "concept": {
+    "pitch": "A keyboard extension that types in decorative Unicode styles — bold, italic, cursive, bubble, and strikethrough — that paste anywhere, including social bios and messages. The keyboard works without Full Access and never logs or transmits what you type. The in-app editor previews all styles at once for copy and paste. Free includes 8 styles; Pro unlocks all 40 styles and the symbol and kaomoji library.",
+    "features": [
+      "keyboard extension with decorative Unicode text styles",
+      "works without Full Access; typing is never logged or sent anywhere",
+      "in-app editor previews every style at once for copy and paste",
+      "8 free styles; Pro unlocks all 40",
+      "symbol and kaomoji library (Pro)"
+    ],
+    "audience": "people who want styled text in bios, captions, and chats",
+    "tone": "clear, friendly",
+    "changelog": []
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://beetonz.com/apps/fontelo",
+    "support_url": "https://beetonz.com/apps/fontelo/support",
+    "privacy_policy_url": "https://beetonz.com/apps/fontelo/privacy-policy",
+    "privacy_choices_url": ""
+  },
+  "privacy": {
+    "collects_data": false,
+    "collected": []
+  },
+  "review": {
+    "contact_first_name": "Krish",
+    "contact_last_name": "Dabhi",
+    "contact_email": "krishdabhi.beetonz@gmail.com",
+    "contact_phone": "",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "monetization": {
+    "subscription_plans": [
+      "Weekly",
+      "Monthly",
+      "Yearly"
+    ],
+    "one_time_purchases": [
+      "Remove Ads"
+    ],
+    "terms_url": "https://beetonz.com/apps/fontelo/terms",
+    "privacy_url": "https://beetonz.com/apps/fontelo/privacy-policy"
+  },
+  "products": {
+    "base_territory": "USA",
+    "in_app_purchases": [
+      {
+        "name": "Remove Ads",
+        "product_id": "ds.fontelo.removeads",
+        "type": "NON_CONSUMABLE",
+        "price": "2.99"
+      }
+    ],
+    "subscription_group": "Fontelo Pro",
+    "subscriptions": [
+      {
+        "name": "Pro Weekly",
+        "product_id": "ds.fontelo.pro.weekly",
+        "period": "ONE_WEEK",
+        "price": "1.99"
+      },
+      {
+        "name": "Pro Monthly",
+        "product_id": "ds.fontelo.pro.monthly",
+        "period": "ONE_MONTH",
+        "price": "4.99"
+      },
+      {
+        "name": "Pro Yearly",
+        "product_id": "ds.fontelo.pro.yearly",
+        "period": "ONE_YEAR",
+        "price": "24.99"
+      }
+    ]
+  },
+  "media": {
+    "screenshots": [
+      {
+        "display_type": "APP_IPHONE_65",
+        "files": [
+          "/Users/mach/Research/Fontelo/screenshots/01-editor-65.png",
+          "/Users/mach/Research/Fontelo/screenshots/06-system-keyboard-65.png",
+          "/Users/mach/Research/Fontelo/screenshots/04-symbols-pro-65.png",
+          "/Users/mach/Research/Fontelo/screenshots/05-settings-65.png",
+          "/Users/mach/Research/Fontelo/screenshots/02-paywall-65.png"
+        ]
+      }
+    ]
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": false
+  }
+}

@@ -1,0 +1,101 @@
+{
+  "app": {
+    "bundle_id": "ds.chronovo.com",
+    "sku": "CHRONOVO-IOS-026",
+    "primary_category": "TRAVEL",
+    "version_string": "1.0.0",
+    "copyright": "2026 Beetonz Infotech",
+    "primary_locale": "en-US",
+    "platform": "IOS",
+    "name": "Chronovo Time Planner",
+    "user_access": "FULL"
+  },
+  "concept": {
+    "pitch": "A time-zone planner that lines up cities side by side so you can find a meeting hour that works for everyone. Add cities to a horizontal slider, drag to any hour, and each row shows its local time with working hours highlighted and overnight hours dimmed. Saved plans convert full itineraries between zones, and a widget shows your pinned cities' current times. Free compares 3 cities; Pro is unlimited and adds calendar export of the chosen slot.",
+    "features": [
+      "side-by-side city rows with a draggable hour slider",
+      "working hours highlighted, overnight hours dimmed",
+      "saved plans that convert itineraries between zones",
+      "home-screen widget with pinned cities' current times",
+      "3 free cities; Pro is unlimited with calendar export"
+    ],
+    "audience": "remote workers and travelers scheduling across time zones",
+    "tone": "clear, friendly",
+    "changelog": []
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://beetonz.com/apps/chronovo",
+    "support_url": "https://beetonz.com/apps/chronovo/support",
+    "privacy_policy_url": "https://beetonz.com/apps/chronovo/privacy-policy",
+    "privacy_choices_url": ""
+  },
+  "privacy": {
+    "collects_data": false,
+    "collected": []
+  },
+  "review": {
+    "contact_first_name": "Krish",
+    "contact_last_name": "Dabhi",
+    "contact_email": "krishdabhi.beetonz@gmail.com",
+    "contact_phone": "",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "monetization": {
+    "subscription_plans": [
+      "Monthly",
+      "Yearly"
+    ],
+    "one_time_purchases": [
+      "Lifetime Pro"
+    ],
+    "terms_url": "https://beetonz.com/apps/chronovo/terms",
+    "privacy_url": "https://beetonz.com/apps/chronovo/privacy-policy"
+  },
+  "products": {
+    "base_territory": "USA",
+    "in_app_purchases": [
+      {
+        "name": "Lifetime Pro",
+        "product_id": "ds.chronovo.lifetime",
+        "type": "NON_CONSUMABLE",
+        "price": "19.99"
+      }
+    ],
+    "subscription_group": "Chronovo Pro",
+    "subscriptions": [
+      {
+        "name": "Pro Monthly",
+        "product_id": "ds.chronovo.pro.monthly",
+        "period": "ONE_MONTH",
+        "price": "1.99"
+      },
+      {
+        "name": "Pro Yearly",
+        "product_id": "ds.chronovo.pro.yearly",
+        "period": "ONE_YEAR",
+        "price": "12.99"
+      }
+    ]
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": false
+  }
+}

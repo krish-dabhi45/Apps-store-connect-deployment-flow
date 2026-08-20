@@ -1,0 +1,101 @@
+{
+  "app": {
+    "bundle_id": "ds.quillo.com",
+    "sku": "QUILLO-IOS-015",
+    "primary_category": "LIFESTYLE",
+    "version_string": "1.0.0",
+    "copyright": "2026 Beetonz Infotech",
+    "primary_locale": "en-US",
+    "platform": "IOS",
+    "name": "Quillo Daily Journal",
+    "user_access": "FULL"
+  },
+  "concept": {
+    "pitch": "A private daily journal that stores every entry on the device only — no account, no cloud, no sync. Entries support text, photos from the library, and a 1-to-5 mood rating, and the app locks behind Face ID. A daily writing prompt and a streak counter keep the habit going. Free users can write one entry per day; Plus unlocks unlimited entries, search across the journal, and PDF export of any date range.",
+    "features": [
+      "on-device journal with no account and no cloud",
+      "Face ID lock for the whole journal",
+      "text, photos, and a 1-to-5 mood rating per entry",
+      "daily writing prompt and streak counter",
+      "Plus unlocks unlimited entries, search, and PDF export"
+    ],
+    "audience": "people who want a private place to write every day without their words leaving the phone",
+    "tone": "clear, friendly",
+    "changelog": []
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://beetonz.com/apps/quillo",
+    "support_url": "https://beetonz.com/apps/quillo/support",
+    "privacy_policy_url": "https://beetonz.com/apps/quillo/privacy-policy",
+    "privacy_choices_url": ""
+  },
+  "privacy": {
+    "collects_data": false,
+    "collected": []
+  },
+  "review": {
+    "contact_first_name": "Krish",
+    "contact_last_name": "Dabhi",
+    "contact_email": "krishdabhi.beetonz@gmail.com",
+    "contact_phone": "",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "monetization": {
+    "subscription_plans": [
+      "Monthly",
+      "Yearly"
+    ],
+    "one_time_purchases": [
+      "Lifetime Plus"
+    ],
+    "terms_url": "https://beetonz.com/apps/quillo/terms",
+    "privacy_url": "https://beetonz.com/apps/quillo/privacy-policy"
+  },
+  "products": {
+    "base_territory": "USA",
+    "in_app_purchases": [
+      {
+        "name": "Lifetime Plus",
+        "product_id": "ds.quillo.lifetime",
+        "type": "NON_CONSUMABLE",
+        "price": "24.99"
+      }
+    ],
+    "subscription_group": "Quillo Plus",
+    "subscriptions": [
+      {
+        "name": "Pro Monthly",
+        "product_id": "ds.quillo.pro.monthly",
+        "period": "ONE_MONTH",
+        "price": "1.99"
+      },
+      {
+        "name": "Pro Yearly",
+        "product_id": "ds.quillo.pro.yearly",
+        "period": "ONE_YEAR",
+        "price": "14.99"
+      }
+    ]
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": false
+  }
+}

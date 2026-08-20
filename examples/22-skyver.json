@@ -1,0 +1,118 @@
+{
+  "app": {
+    "bundle_id": "ds.skyver.com",
+    "sku": "SKYVER-IOS-022",
+    "primary_category": "WEATHER",
+    "version_string": "1.0.0",
+    "copyright": "2026 Beetonz Infotech",
+    "primary_locale": "en-US",
+    "platform": "IOS",
+    "name": "Skyver Weather Radar",
+    "user_access": "FULL"
+  },
+  "concept": {
+    "pitch": "A weather app with an animated precipitation radar, hour-by-hour forecasts for the next 48 hours, and a 10-day outlook. Your approximate location is used only to fetch the local forecast and is not stored or linked to you; any city can also be searched and pinned. Severe-weather alerts arrive as notifications for pinned locations. Free with a banner ad; Premium removes ads and extends the radar loop with a 6-hour future projection.",
+    "features": [
+      "animated precipitation radar with play and scrub",
+      "hour-by-hour forecast for 48 hours and a 10-day outlook",
+      "severe-weather alert notifications for pinned locations",
+      "search and pin any city worldwide",
+      "Premium removes ads and adds a 6-hour radar projection"
+    ],
+    "audience": "commuters and outdoor workers who plan the day around rain",
+    "tone": "clear, friendly",
+    "changelog": []
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://beetonz.com/apps/skyver",
+    "support_url": "https://beetonz.com/apps/skyver/support",
+    "privacy_policy_url": "https://beetonz.com/apps/skyver/privacy-policy",
+    "privacy_choices_url": ""
+  },
+  "privacy": {
+    "collects_data": true,
+    "collected": [
+      {
+        "data": "coarse location",
+        "purpose": "app functionality; the approximate location is used to fetch the local forecast and is not stored",
+        "linked_to_user": false,
+        "used_for_tracking": false
+      }
+    ],
+    "data_types": [
+      {
+        "data_type": "Coarse Location",
+        "linked_to_identity": false,
+        "used_for_tracking": false,
+        "purposes": [
+          "App Functionality"
+        ]
+      }
+    ]
+  },
+  "review": {
+    "contact_first_name": "Krish",
+    "contact_last_name": "Dabhi",
+    "contact_email": "krishdabhi.beetonz@gmail.com",
+    "contact_phone": "",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "monetization": {
+    "subscription_plans": [
+      "Monthly",
+      "Yearly"
+    ],
+    "one_time_purchases": [
+      "Remove Ads"
+    ],
+    "terms_url": "https://beetonz.com/apps/skyver/terms",
+    "privacy_url": "https://beetonz.com/apps/skyver/privacy-policy"
+  },
+  "products": {
+    "base_territory": "USA",
+    "in_app_purchases": [
+      {
+        "name": "Remove Ads",
+        "product_id": "ds.skyver.removeads",
+        "type": "NON_CONSUMABLE",
+        "price": "4.99"
+      }
+    ],
+    "subscription_group": "Skyver Premium",
+    "subscriptions": [
+      {
+        "name": "Pro Monthly",
+        "product_id": "ds.skyver.pro.monthly",
+        "period": "ONE_MONTH",
+        "price": "2.99"
+      },
+      {
+        "name": "Pro Yearly",
+        "product_id": "ds.skyver.pro.yearly",
+        "period": "ONE_YEAR",
+        "price": "19.99"
+      }
+    ]
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": false
+  }
+}

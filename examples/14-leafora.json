@@ -1,0 +1,125 @@
+{
+  "app": {
+    "bundle_id": "ds.leafora.com",
+    "sku": "LEAFORA-IOS-014",
+    "primary_category": "LIFESTYLE",
+    "version_string": "1.0.0",
+    "copyright": "2026 Beetonz Infotech",
+    "primary_locale": "en-US",
+    "platform": "IOS",
+    "name": "Leafora Plant Identifier",
+    "user_access": "FULL"
+  },
+  "concept": {
+    "pitch": "A plant-care app that identifies a plant from a photo and returns its common and botanical name with watering, light, and soil instructions. The photo is sent for identification only when you tap Identify and is not stored. Identified plants are saved to My Garden with per-plant watering reminders. Free users get 3 identifications; Premium unlocks unlimited identifications and a disease check from a leaf photo.",
+    "features": [
+      "identify a plant from one photo with common and botanical names",
+      "care card per plant: watering, light, soil, and temperature",
+      "My Garden list with per-plant watering reminders",
+      "leaf-photo disease check with treatment steps (Premium)",
+      "3 free identifications; Premium is unlimited"
+    ],
+    "audience": "home gardeners who want to know what a plant is and exactly how to care for it",
+    "tone": "clear, friendly",
+    "changelog": []
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
+  },
+  "urls": {
+    "marketing_url": "https://beetonz.com/apps/leafora",
+    "support_url": "https://beetonz.com/apps/leafora/support",
+    "privacy_policy_url": "https://beetonz.com/apps/leafora/privacy-policy",
+    "privacy_choices_url": ""
+  },
+  "privacy": {
+    "collects_data": true,
+    "collected": [
+      {
+        "data": "photos",
+        "purpose": "app functionality; the plant photo is sent for identification only when the user taps Identify, and is not stored",
+        "linked_to_user": false,
+        "used_for_tracking": false
+      }
+    ],
+    "data_types": [
+      {
+        "data_type": "Photos or Videos",
+        "linked_to_identity": false,
+        "used_for_tracking": false,
+        "purposes": [
+          "App Functionality"
+        ]
+      }
+    ]
+  },
+  "review": {
+    "contact_first_name": "Krish",
+    "contact_last_name": "Dabhi",
+    "contact_email": "krishdabhi.beetonz@gmail.com",
+    "contact_phone": "",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "monetization": {
+    "subscription_plans": [
+      "Weekly",
+      "Monthly",
+      "Yearly"
+    ],
+    "one_time_purchases": [
+      "Lifetime Premium"
+    ],
+    "terms_url": "https://beetonz.com/apps/leafora/terms",
+    "privacy_url": "https://beetonz.com/apps/leafora/privacy-policy"
+  },
+  "products": {
+    "base_territory": "USA",
+    "in_app_purchases": [
+      {
+        "name": "Lifetime Premium",
+        "product_id": "ds.leafora.lifetime",
+        "type": "NON_CONSUMABLE",
+        "price": "49.99"
+      }
+    ],
+    "subscription_group": "Leafora Premium",
+    "subscriptions": [
+      {
+        "name": "Pro Weekly",
+        "product_id": "ds.leafora.pro.weekly",
+        "period": "ONE_WEEK",
+        "price": "2.99"
+      },
+      {
+        "name": "Pro Monthly",
+        "product_id": "ds.leafora.pro.monthly",
+        "period": "ONE_MONTH",
+        "price": "4.99"
+      },
+      {
+        "name": "Pro Yearly",
+        "product_id": "ds.leafora.pro.yearly",
+        "period": "ONE_YEAR",
+        "price": "29.99"
+      }
+    ]
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": false
+  }
+}
