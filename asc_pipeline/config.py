@@ -150,7 +150,10 @@ def _raw_env_value(env_path: str | os.PathLike, key: str) -> str | None:
     return None
 
 
-def load_config(env_path: str | os.PathLike = ".env") -> Config:
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_config(env_path: str | os.PathLike = _REPO_ROOT / ".env") -> Config:
     if load_dotenv is not None and Path(env_path).is_file():
         load_dotenv(env_path)
     e = os.environ

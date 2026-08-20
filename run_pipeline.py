@@ -38,7 +38,7 @@ from asc_pipeline.execution.auth.session import SessionAuth
 from asc_pipeline.execution.handlers import build_handlers
 from asc_pipeline.execution.jobs import JobStore
 from asc_pipeline.console_importer import load_input
-from asc_pipeline.halt import ConsoleImportError, InputBlocked
+from asc_pipeline.halt import ConsoleImportError, InputBlocked, install_sigint_hard_exit
 from asc_pipeline.execution.jobs import Status
 from asc_pipeline.orchestrator import (
     PipelineHalt,
@@ -269,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="the whole flow in one shot, no gate: create app + deploy + SUBMIT to "
                         "App Review, then STOP with the 'under review' banner. Non-interactive "
                         "(implies --submit --yes --wait).")
+    install_sigint_hard_exit()
     args = p.parse_args(argv)
     # --full is the single execution command: everything through submission, no
     # manual gate and no confirmation prompt.

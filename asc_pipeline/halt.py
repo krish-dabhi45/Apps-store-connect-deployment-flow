@@ -10,6 +10,10 @@
 
 from __future__ import annotations
 
+import os
+import signal
+import sys
+
 from .validators.semantic import Finding
 
 
@@ -38,3 +42,19 @@ class ConsoleImportError(ValueError):
     def __init__(self, problems: list[str]):
         self.problems = problems
         super().__init__("; ".join(problems))
+
+
+def install_sigint_hard_exit() -> None:
+    """Make Ctrl+C stop the process at once.
+
+    The pipeline runs the blocking browser login-wait via ``asyncio.to_thread``;
+    those worker threads cannot be interrupted, and ``asyncio.run`` joins them at
+    shutdown, so a normal ``KeyboardInterrupt`` hangs until the wait's full timeout
+    elapses (minutes). Exit immediately instead (130 = 128 + SIGINT). A terminal
+    Ctrl+C also signals the child process group, so a spawned Chrome gets the same
+    SIGINT and exits. Must be called from the main thread.
+    """
+    def _die(_signum, _frame):
+        print("\nInterrupted — stopping.", file=sys.stderr, flush=True)
+        os._exit(130)
+    signal.signal(signal.SIGINT, _die)

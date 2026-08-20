@@ -25,7 +25,7 @@ from .execution.auth.session import SessionAuth
 from .execution.handlers import build_handlers
 from .execution.jobs import JobStore
 from .console_importer import load_input
-from .halt import ConsoleImportError, InputBlocked
+from .halt import ConsoleImportError, InputBlocked, install_sigint_hard_exit
 from .orchestrator import (
     PipelineHalt,
     build_asc_client,
@@ -222,6 +222,7 @@ def main(argv: list[str] | None = None) -> int:
     p_imp.add_argument("--input", required=True, help="console document (sections of field/value)")
     p_imp.add_argument("--out", required=True, help="where to write the pipeline input.json")
 
+    install_sigint_hard_exit()
     args = parser.parse_args(argv)
     cfg = load_config() if args.cmd in ("run", "submit") else None
     logging.basicConfig(level=getattr(cfg, "log_level", "INFO") if cfg else "INFO",
