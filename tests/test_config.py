@@ -80,9 +80,9 @@ def test_missing_required_key_errors():
     os.environ.update({k: v for k, v in BASE_ENV.items() if k != "ASC_ISSUER_ID"})
     try:
         load_config(env_path="/dev/null")
-        assert False, "expected KeyError for missing ASC_ISSUER_ID"
-    except KeyError:
-        pass
+        assert False, "expected RuntimeError for missing ASC_ISSUER_ID"
+    except RuntimeError as e:
+        assert "ASC_ISSUER_ID" in str(e)
 
 
 if __name__ == "__main__":

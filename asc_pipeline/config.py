@@ -153,10 +153,24 @@ def _raw_env_value(env_path: str | os.PathLike, key: str) -> str | None:
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+_REQUIRED_KEYS = ("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_P8_PATH")
+
+
 def load_config(env_path: str | os.PathLike = _REPO_ROOT / ".env") -> Config:
-    if load_dotenv is not None and Path(env_path).is_file():
+    env_path = Path(env_path)
+    env_file_found = env_path.is_file()
+    if load_dotenv is not None and env_file_found:
         load_dotenv(env_path)
     e = os.environ
+    missing = [k for k in _REQUIRED_KEYS if not e.get(k)]
+    if missing:
+        raise RuntimeError(
+            f"missing required env var(s) {', '.join(missing)}. "
+            f"Checked .env at {env_path} (found: {env_file_found}, "
+            f"dotenv installed: {load_dotenv is not None}). "
+            "Either the file isn't at that path on this machine, python-dotenv "
+            "isn't installed in this interpreter, or the key isn't actually set in it."
+        )
     # If dotenv dropped/mangled the keys (quoted comma-list), read them raw.
     nvidia_keys_raw = e.get("NVIDIA_API_KEYS")
     if not _split_keys(nvidia_keys_raw):
