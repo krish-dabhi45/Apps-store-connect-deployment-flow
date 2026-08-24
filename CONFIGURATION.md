@@ -127,6 +127,25 @@ review — the run stops as soon as the app is submitted (UNDER REVIEW).
 | `POLL_INTERVAL_SECONDS` | no | `30` | How often to poll the build's processing state (and read `appVersionState`). |
 | `POLL_TIMEOUT_SECONDS` | no | `3600` | Give up waiting for the build to reach `VALID` after this. The poller reads `appVersionState` (the enum that has `READY_FOR_DISTRIBUTION`), **not** the legacy `appStoreState`. |
 
+### macOS Keychain prompts (Chrome cookie decryption)
+
+Reading the App Store Connect session out of Chrome needs Chrome's AES key, which
+lives in the login Keychain under **Chrome Safe Storage**. pyenv/Homebrew Python is
+ad-hoc signed, so macOS will not durably honour "Always Allow" for it — the key is
+therefore derived once and cached to `secrets/.chrome_safe_storage_key` (0600,
+gitignored).
+
+Prompt once, deliberately, and never again:
+
+```bash
+python -m asc_pipeline.execution.auth.chrome_session --cache-key
+```
+
+If you are still prompted repeatedly, the cache file has been deleted or the
+Keychain entry changed (a Chrome reinstall regenerates it) — delete
+`secrets/.chrome_safe_storage_key` and run the command above again. `--no-cache-key`
+deliberately bypasses the cache and prompts on every run.
+
 ### Iris session auth (app creation + phase-3 privacy)
 
 The session gates two things: creating a new app record (`POST /iris/v1/apps`) and

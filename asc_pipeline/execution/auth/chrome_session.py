@@ -61,11 +61,18 @@ _AES_IV = b" " * 16
 _CHROME_EPOCH_OFFSET = 11_644_473_600
 
 _DEFAULT_STATE_PATH = "secrets/apple_storage_state.json"
+# Repo root, from this file's location — NOT the working directory. The key cache
+# used to be the relative "secrets/.chrome_safe_storage_key", which silently missed
+# whenever the process ran from anywhere else (a dashboard-launched subprocess, a
+# cron entry, `python -m asc_pipeline` from another folder). A missed cache is a
+# Keychain prompt, so the path that exists purely to avoid prompting became the
+# thing causing them.
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 # Persistent cache for the derived AES key. pyenv/homebrew Python is ad-hoc signed,
 # so macOS will NOT durably honor "Always Allow" for it — it re-prompts on every
 # run. Caching the derived key to a 0600 file under gitignored secrets/ means the
 # Keychain is touched ONCE, then never again until the file is deleted.
-_DEFAULT_KEY_CACHE = "secrets/.chrome_safe_storage_key"
+_DEFAULT_KEY_CACHE = str(_REPO_ROOT / "secrets" / ".chrome_safe_storage_key")
 
 
 def _chrome_root() -> Path:
@@ -107,6 +114,19 @@ def _require_macos() -> None:
 
 
 _KEY_CACHE: bytes | None = None
+# A Keychain denial is memoised exactly like a success. Without this, one failed
+# lookup was retried per Chrome profile per call — and read_best_apple_session
+# scans every profile while _prompt_login_and_wait calls it every poll_interval
+# (3s), so a single denied prompt turned into one prompt per profile every three
+# seconds for the whole 300s login window.
+_KEY_ERROR: Exception | None = None
+
+
+def reset_key_cache() -> None:
+    """Forget both the derived key and a remembered denial. For tests, and for a
+    caller that has just had the user approve access and wants to retry."""
+    global _KEY_CACHE, _KEY_ERROR
+    _KEY_CACHE = _KEY_ERROR = None
 
 
 def _read_cached_key(cache_file: Path) -> bytes | None:
@@ -142,9 +162,11 @@ def _keychain_key(cache_file: str | Path | None = None) -> bytes:
     ad-hoc-signed Python cannot be granted a durable 'Always Allow', so without a
     cache every fresh `python` process re-prompts.
     """
-    global _KEY_CACHE
+    global _KEY_CACHE, _KEY_ERROR
     if _KEY_CACHE is not None:
         return _KEY_CACHE
+    if _KEY_ERROR is not None:
+        raise _KEY_ERROR          # asked once, was refused; do not ask again
     cache = Path(cache_file) if cache_file else None
     if cache is not None:
         cached = _read_cached_key(cache)
@@ -157,13 +179,18 @@ def _keychain_key(cache_file: str | Path | None = None) -> bytes:
             timeout=60,
         ).strip()
     except subprocess.CalledProcessError as exc:
-        raise SessionAuthUnavailable(
+        _KEY_ERROR = SessionAuthUnavailable(
             "could not read the Chrome key from Keychain (denied, or Chrome not "
-            "installed). Approve the 'Chrome Safe Storage' access prompt.") from exc
+            "installed). Approve the 'Chrome Safe Storage' access prompt, or run "
+            "`python -m asc_pipeline.execution.auth.chrome_session --cache-key` "
+            "once to store it.")
+        raise _KEY_ERROR from exc
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise SessionAuthUnavailable(f"Keychain lookup failed: {exc}") from exc
+        _KEY_ERROR = SessionAuthUnavailable(f"Keychain lookup failed: {exc}")
+        raise _KEY_ERROR from exc
     if not pw:
-        raise SessionAuthUnavailable("Keychain returned an empty Chrome key")
+        _KEY_ERROR = SessionAuthUnavailable("Keychain returned an empty Chrome key")
+        raise _KEY_ERROR
     _KEY_CACHE = PBKDF2HMAC(
         algorithm=hashes.SHA1(), length=_KDF_KEYLEN, salt=_KDF_SALT,
         iterations=_KDF_ITERATIONS, backend=default_backend(),
@@ -543,10 +570,21 @@ def _main(argv: list[str] | None = None) -> int:
                     help=f"cache file for the derived Chrome key (default: {_DEFAULT_KEY_CACHE})")
     ap.add_argument("--no-cache-key", action="store_true",
                     help="do not cache the Chrome key; hit the Keychain (and prompt) every run")
+    ap.add_argument("--cache-key", action="store_true",
+                    help="approve the Keychain prompt ONCE, store the derived Chrome key, "
+                         "and exit — every later run reads the cache instead of prompting")
     args = ap.parse_args(argv)
 
     key_cache = None if args.no_cache_key else args.key_file
     try:
+        if args.cache_key:
+            # One deliberate prompt, on the user's terms, instead of one that
+            # ambushes them mid-deploy. A cache hit here means zero prompts.
+            reset_key_cache()
+            _keychain_key(args.key_file)
+            print(f"Chrome key cached at {args.key_file}\n"
+                  f"No further Keychain prompts until that file is deleted.")
+            return 0
         if args.check:
             cookies, ok, reason = _try_read_session(args.profile, key_cache)
             print(("OK: " if ok else "STALE: ") + reason)

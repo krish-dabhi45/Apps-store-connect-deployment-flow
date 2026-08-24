@@ -113,8 +113,13 @@ class GoodClient:
         raise AssertionError(f"unexpected LLM call for {a!r}")
 
 
-class OverLongNameClient(GoodClient):
-    """Content name too long on first attempt; fixed once feedback arrives."""
+class MissingDescriptionClient(GoodClient):
+    """Description absent on the first attempt; supplied once feedback arrives.
+
+    Drives the repair loop through a field that genuinely NEEDS the model: an
+    over-long name or subtitle is trimmed deterministically now, so neither can
+    exercise the loop any more.
+    """
 
     def __init__(self):
         self.calls = 0
@@ -123,15 +128,15 @@ class OverLongNameClient(GoodClient):
         if _agent(system_prompt) == "content":
             self.calls += 1
             if repair_feedback is None:
-                return json.dumps({**CONTENT, "name": "X" * 60})
+                return json.dumps({**CONTENT, "description": ""})
             return json.dumps(CONTENT)
         return await super().generate(system_prompt, user_prompt, repair_feedback, temperature)
 
 
-class BadNameClient(GoodClient):
+class NoDescriptionClient(GoodClient):
     async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
         if _agent(system_prompt) == "content":
-            return json.dumps({**CONTENT, "name": "X" * 60})  # never fixed
+            return json.dumps({**CONTENT, "description": ""})  # never fixed
         return await super().generate(system_prompt, user_prompt, repair_feedback, temperature)
 
 
@@ -202,15 +207,61 @@ def test_already_formatted_copyright_is_not_doubled():
 
 
 def test_repair_loop_recovers():
-    client = OverLongNameClient()
+    client = MissingDescriptionClient()
     out = asyncio.run(run_manufacture(client, CONCEPT, max_attempts=3))
     assert out["findings"] == []
-    assert out["submission"]["listings"][0]["name"] == "Acme Photo"
+    assert out["submission"]["listings"][0]["description"] == "Edit photos fast."
     assert client.calls == 2
 
 
+def test_overlong_subtitle_is_trimmed_without_a_repair_attempt():
+    """The 618.9-second bug, pinned.
+
+    A live deploy produced "content.subtitle: 36 chars > 30 char limit" and paid a
+    full regeneration of the entire 4000-character description to fix a 30-char
+    field that was six over. The prompt had already told the model to aim for 26
+    and it wrote 36 anyway — so the cap is enforced in code, not by asking.
+    """
+    over = "Track habits and build streaks daily"      # 36 chars, the real value
+    assert len(over) > 30
+
+    class LongSubtitleClient(GoodClient):
+        def __init__(self):
+            self.calls = 0
+
+        async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
+            if _agent(system_prompt) == "content":
+                self.calls += 1
+                assert repair_feedback is None, "a length overshoot must cost no repair round"
+                return json.dumps({**CONTENT, "subtitle": over, "name": "Y" * 44})
+            return await super().generate(system_prompt, user_prompt, repair_feedback, temperature)
+
+    client = LongSubtitleClient()
+    out = asyncio.run(run_manufacture(client, CONCEPT, max_attempts=3))
+    assert out["findings"] == []
+    assert client.calls == 1, f"took {client.calls} LLM calls, must take 1"
+    listing = out["submission"]["listings"][0]
+    assert len(listing["subtitle"]) <= 30
+    assert listing["subtitle"] == "Track habits and build"      # cut at a word boundary
+    # The name comes from the registered app_name anyway, but the trim keeps
+    # Agent-1's own value legal for the fallback path.
+    assert len(listing["name"]) <= 30
+
+
+def test_trimming_never_invents_or_reorders_words():
+    """A trim may only drop from the end — never rewrite. Otherwise a "fix" could
+    quietly change what the listing claims."""
+    from asc_pipeline.generation.content_generator import _fit_text_to_char_limit
+    for text in ("Offline PDF scanner for teams",           # already fits
+                 "Track habits and build streaks daily",    # word-boundary cut
+                 "Supercalifragilisticexpialidocious x"):   # no boundary in range
+        out = _fit_text_to_char_limit(text, 30)
+        assert len(out) <= 30
+        assert text.startswith(out.rstrip(" ,;:-")), f"{out!r} is not a prefix of {text!r}"
+
+
 def test_repair_exhaustion_halts():
-    out = asyncio.run(run_manufacture(BadNameClient(), CONCEPT, max_attempts=3))
+    out = asyncio.run(run_manufacture(NoDescriptionClient(), CONCEPT, max_attempts=3))
     assert out["submission"] is None
     assert any(f.code == "repair_exhausted" for f in out["findings"])
 

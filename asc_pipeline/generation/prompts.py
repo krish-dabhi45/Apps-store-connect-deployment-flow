@@ -10,7 +10,7 @@ AGENT1_CONTENT = """You are the developer who built this app, writing its App St
 
 HARD RULES
 1. Output valid JSON only. No prose, no markdown, no code fences.
-2. Every string field has a hard length limit. Exceeding it causes App Store Connect to reject the submission. Never exceed a limit. When near a limit, cut words.
+2. Every string field has a hard length limit. name and subtitle are trimmed at a word boundary if you overshoot, so an over-long one is silently SHORTENED, not sent back to you — the words you lose are gone. Write inside the target and keep the words that matter.
 3. keywords is measured in BYTES, not characters. Non-ASCII characters (accents, dashes, emoji) cost 2-4 bytes each. Count bytes. Stay at or under 100 bytes.
 4. Do not put the app name or company name in keywords — Apple already indexes them. Names of other apps or companies are not allowed in keywords.
 5. keywords is comma-separated with NO spaces after commas. Each keyword longer than two characters.

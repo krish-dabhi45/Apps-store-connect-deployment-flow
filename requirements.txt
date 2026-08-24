@@ -1,17 +1,16 @@
-pydantic==2.13.4
-httpx==0.28.1
-PyJWT==2.13.0
-cryptography==48.0.1   # ES256 JWT signing (PyJWT) + AES-decrypt of Chrome Safe
+pydantic
+httpx
+PyJWT
+cryptography   # ES256 JWT signing (PyJWT) + AES-decrypt of Chrome Safe
                        # Storage (execution/auth/chrome_session.py). 49.0.0 ships
                        # arm64-only macOS wheels; 48.0.1 keeps the universal2 wheel
                        # so it installs on Intel Macs without a Rust source build.
-langgraph==1.2.10      # manufacture agent graph (parallel fan-out + join)
-websockets==15.0.1     # CDP client for browser session capture (execution/auth/capture_session.py)
-PyYAML==6.0.3          # agent YAML output -> dict
-python-dotenv==1.2.2
+langgraph      # manufacture agent graph (parallel fan-out + join)
+websockets     # CDP client for browser session capture (execution/auth/capture_session.py)
+PyYAML          # agent YAML output -> dict
+python-dotenv
 
 # --- dashboard/ web form only (dashboard/server.py). Nothing in asc_pipeline/ or
-# --- run_pipeline.py imports these — inert if you only use the CLI.
-fastapi==0.141.1
-uvicorn==0.52.4        # ASGI server: uvicorn dashboard.server:app --port 8787
-Jinja2==3.1.6          # renders dashboard/templates/index.html
+fastapi
+uvicorn        # ASGI server: uvicorn dashboard.server:app --port 8787
+Jinja2          # renders dashboard/templates/index.html

@@ -164,9 +164,22 @@ def _validate_content(data, concept: dict | None = None) -> tuple[dict, Findings
     # auto-trimmed: description carries the appended purchase disclosure (cutting
     # it would drop legally-required terms) and both have a 4000-char budget the
     # model effectively never hits.
-    if isinstance(data.get("promotionalText"), str):
-        data["promotionalText"] = _fit_text_to_char_limit(
-            data["promotionalText"], limits.PROMOTIONAL_TEXT_MAX_CHARS)
+    # name and subtitle join it, and they are the expensive ones. A live deploy hit
+    # "content.subtitle: 36 chars > 30 char limit" and paid 618.9s to regenerate the
+    # ENTIRE 4000-character description because a 30-char field was six over. The
+    # prompt has told the model to aim for 26 since day one (prompts.py) and it
+    # wrote 36 anyway — character counting is not something an LLM does reliably, so
+    # asking it more insistently only changes how often it is wrong, never whether.
+    #
+    # Trimming these two is also cheap in quality terms: the aggregator takes `name`
+    # from the registered app_name, and Agent-4a rewrites `subtitle` from
+    # SERP-verified terms, so both of Agent-1's values are fallbacks. A fallback
+    # trimmed at a word boundary beats one that costs a full regeneration.
+    for _field, _cap in (("promotionalText", limits.PROMOTIONAL_TEXT_MAX_CHARS),
+                         ("name", limits.NAME_MAX_CHARS),
+                         ("subtitle", limits.SUBTITLE_MAX_CHARS)):
+        if isinstance(data.get(_field), str):
+            data[_field] = _fit_text_to_char_limit(data[_field], _cap)
     for key, max_chars in _CONTENT_LIMITS.items():
         if isinstance(data.get(key), str):
             eff_max = max_chars - block_reserve if key == "description" else max_chars
