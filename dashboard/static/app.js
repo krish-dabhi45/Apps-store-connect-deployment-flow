@@ -304,9 +304,27 @@ async function post(url, payload) {
   return res.json();
 }
 
+// An untouched form fails on exactly four fields — version_string, pitch and the
+// two legal radios — because every other required field is a <select> carrying a
+// default. That list reads like a broken document rather than "you have not loaded
+// anything yet", so the empty case is named for what it is.
+function formIsEmpty(input) {
+  return !input.app.bundle_id && !input.app.name && !input.app.sku
+    && !input.concept.pitch && !input.app.version_string;
+}
+
+function warnEmptyForm() {
+  banner("The form is empty — nothing has been loaded into it yet.", "err");
+  modal("err", "Nothing to validate", `<p>The form has no app document in it.</p>` +
+    `<p class="note">Pick one under <strong>Import / export JSON → Load a bundled example</strong>,
+      or paste an <code>input.json</code> and press <strong>Load into form</strong>.
+      The examples in <code>examples/</code> all pass this gate unchanged.</p>`);
+}
+
 $("#btn-validate").onclick = async () => {
   clearErrors();
   const input = buildInput();
+  if (formIsEmpty(input)) return warnEmptyForm();
   const d = await post("/api/validate", { input });
   if (d.ok) {
     banner("✓ All inputs valid — this passes the pipeline's own front gate.", "ok");
@@ -334,6 +352,7 @@ $("#btn-deploy").onclick = async () => {
   btn.disabled = true;
   try {
     const input = buildInput();
+    if (formIsEmpty(input)) { warnEmptyForm(); return; }
     const d = await post("/api/submit", { input, mode: $("#mode").value });
 
     if (!d.ok) {

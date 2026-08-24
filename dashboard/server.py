@@ -79,9 +79,30 @@ class SubmitBody(BaseModel):
     mode: str = "deploy"
 
 
+def _asset_version() -> str:
+    """Change whenever app.js or app.css changes, so the browser cannot serve a
+    stale copy.
+
+    StaticFiles sends ETag and Last-Modified but no Cache-Control, which lets a
+    browser heuristically reuse a cached script WITHOUT revalidating. That is not
+    theoretical: it is why a dashboard already open in a tab kept running the old
+    app.js after the file on disk changed, so a fix that was live on the server
+    was invisible in the browser. Stat'd per request, so `uvicorn --reload`
+    development picks up an edit on the next refresh.
+    """
+    stamp = 0.0
+    for name in ("app.js", "app.css"):
+        try:
+            stamp = max(stamp, (HERE / "static" / name).stat().st_mtime)
+        except OSError:
+            pass
+    return str(int(stamp))
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
-    return templates.TemplateResponse(request, "index.html")
+    return templates.TemplateResponse(request, "index.html",
+                                      {"asset_v": _asset_version()})
 
 
 EXAMPLES_DIR = ROOT / "examples"
