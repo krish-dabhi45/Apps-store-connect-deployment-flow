@@ -596,18 +596,21 @@ function importInput(o) {
   };
 }
 
-$("#btn-import").onclick = () => {
-  clearErrors();
-  let parsed;
+// Loading a document into the form and reporting what landed. Shared by the
+// example picker and the paste box so both report identically.
+function loadIntoForm(parsed, sourceLabel) {
+  let s;
   try {
-    parsed = JSON.parse($("#import-json").value);
+    s = importInput(parsed);
   } catch (e) {
-    banner(`Could not parse JSON: ${e.message}`, "err");
-    modal("err", "Not valid JSON", `<p>${esc(e.message)}</p>` +
-      `<p class="note">Nothing was loaded — the form is unchanged.</p>`);
-    return;
+    // Without this the form silently keeps its blank defaults and the next
+    // Validate reports the same four "required" fields with no hint that the
+    // load itself failed.
+    banner(`Could not load ${sourceLabel}: ${e.message}`, "err");
+    modal("err", "Load failed", `<p>${esc(e.message)}</p>` +
+      `<p class="note">The form may be partly filled — re-load or clear it before validating.</p>`);
+    return null;
   }
-  const s = importInput(parsed);
   const rows = [
     ["App", s.bundle_id ? `<code>${esc(s.bundle_id)}</code> v${esc(s.version || "?")}` : "— none in file —"],
     ["Name", esc(s.name || "— (existing app)")],
@@ -620,9 +623,55 @@ $("#btn-import").onclick = () => {
   if (lists.length) rows.push(["Rows", lists.join(", ")]);
 
   banner(`✓ Accepted — ${s.values} values loaded into the form.`, "ok");
-  modal("ok", "Accepted — loaded into the form", dl(rows) +
+  modal("ok", `Accepted — ${sourceLabel} loaded into the form`, dl(rows) +
     `<p class="note">The form now holds this document. Nothing has been validated or started yet —
       review the fields, then hit <strong>Validate</strong> or <strong>Validate &amp; Deploy</strong>.</p>`);
+  return s;
+}
+
+// The examples ship with the repo; without this the only way in is pasting JSON,
+// so Validate on a blank form reports version_string / pitch / the two legal
+// radios every single time.
+(async () => {
+  const sel = $("#example-pick");
+  if (!sel) return;
+  try {
+    const d = await (await fetch("/api/examples")).json();
+    for (const name of d.examples || []) {
+      const o = document.createElement("option");
+      o.value = name;
+      o.textContent = name.replace(/\.json$/, "");
+      sel.appendChild(o);
+    }
+    if (!(d.examples || []).length) sel.disabled = true;
+  } catch {
+    sel.disabled = true;              // server unreachable; the paste box still works
+  }
+  sel.onchange = async () => {
+    if (!sel.value) return;
+    clearErrors();
+    const d = await (await fetch(`/api/examples/${encodeURIComponent(sel.value)}`)).json();
+    if (!d.ok) {
+      banner(d.message || "Could not read that example.", "err");
+      return;
+    }
+    $("#import-json").value = JSON.stringify(d.input, null, 2);
+    loadIntoForm(d.input, sel.value);
+  };
+})();
+
+$("#btn-import").onclick = () => {
+  clearErrors();
+  let parsed;
+  try {
+    parsed = JSON.parse($("#import-json").value);
+  } catch (e) {
+    banner(`Could not parse JSON: ${e.message}`, "err");
+    modal("err", "Not valid JSON", `<p>${esc(e.message)}</p>` +
+      `<p class="note">Nothing was loaded — the form is unchanged.</p>`);
+    return;
+  }
+  loadIntoForm(parsed, "pasted JSON");
 };
 
 $("#btn-export").onclick = () => {

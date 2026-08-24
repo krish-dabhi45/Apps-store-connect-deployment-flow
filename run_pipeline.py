@@ -87,8 +87,27 @@ def _report_submitted(pi, submission_id: str | None, state: str | None,
     print("\n".join(lines))
 
 
+def _load_config_or_exit():
+    """Config problems are the first thing a fresh clone hits, and a traceback is
+    the wrong way to report one. load_config's RuntimeError already names the
+    missing vars, the .env path it checked and whether dotenv is installed — that
+    message IS the fix instructions, so print it and exit instead of burying it
+    under a stack. Caught here at the call site, not around the whole run, so a
+    genuine RuntimeError deeper in the pipeline keeps its traceback.
+    """
+    try:
+        return load_config()
+    except RuntimeError as e:
+        logging.basicConfig(level="INFO", format="%(levelname)s %(name)s: %(message)s")
+        log.error("CONFIG: %s", e)
+        log.error("Copy .env.example to .env and fill it in, or export the variables.")
+        return None
+
+
 async def run(args: argparse.Namespace) -> int:
-    cfg = load_config()
+    cfg = _load_config_or_exit()
+    if cfg is None:
+        return EXIT_ERROR
     logging.basicConfig(level=cfg.log_level, format="%(levelname)s %(name)s: %(message)s")
 
     # 1. Input validation (before any network / LLM call, before a job exists).

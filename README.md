@@ -110,6 +110,13 @@ live run returned `web,browsing`, 12 bytes used and 88 of Apple's budget wasted 
 so whatever the writer leaves unspent is topped up from the same ranked list, in
 the same order, skipping any word the name or subtitle already carries.
 
+The top-up can only spend what the harvest found, which is why `ASO_CAP` defaults
+to 48 rather than 24. Measured on one description: 24 → 15 keywords in 5.3s, 48 →
+23 in 6.3s. That second buys the terms that actually fill the field — `blocker`
+(popularity 64, difficulty 6,078, EASY) and `incognito` (57) are both invisible at
+24 — and an end-to-end run at 24 shipped a 40-byte keyword field because the
+harvest had no vocabulary left once the name and subtitle took their share.
+
 The ASO spur is the one part of manufacture that touches the network, and the
 only part that hangs off another agent — it consumes Agent-1's finished
 description, so it cannot fan out from START. Agent-2 and the Normalizer keep
@@ -119,6 +126,16 @@ App Store request, on-disk cache keyed by the description); a re-run of an
 unchanged description costs nothing. It can never halt a deploy: a timeout, a transport failure, an empty
 harvest or an exhausted writer repair loop all fall back to Agent-1's own
 already-validated name/subtitle/keywords. `ASO_ENABLED=0` removes it entirely.
+
+The dashboard loads the bundled `examples/*.json` from a picker (`GET /api/examples`,
+`GET /api/examples/{name}`) as well as from the paste box. Before that the paste box
+was the only way in, so hitting Validate on the untouched form reported
+`app.version_string`, `concept.pitch` and the two `legal.*` radios every time — the
+four fields that have no usable HTML default, while the `<select>` fields silently
+had one. Names are matched against the published directory listing rather than
+joined onto a path, and `examples/console/` is deliberately not offered: those are
+App Store Connect console exports on a different schema, handled by
+`console_importer.py`.
 
 The dashboard shows the spur: a run's stage list gains an "ASO keywords harvested"
 step driven by the pipeline's own `agent4_aso` log lines, and a finished run renders
@@ -138,6 +155,20 @@ input declares no data collection — Agent-2 short-circuits without calling a m
 Orchestration is a Postgres/SQLite job table + an async state machine, **not
 Temporal** — the volume is low and human-gated, so durable resume from a job row
 is enough. LangGraph is used only for the manufacture agent graph.
+
+## Running it on another machine
+
+A fresh clone is expected to pass `python tests/run_all.py` with **no `.env`, no
+`secrets/`, no credentials** — the whole suite is offline. Verified by copying only
+`git ls-files` into an empty tree and running it there; that check caught
+`tests/test_importer.py` crashing with `FileNotFoundError` because
+`examples/console/` was gitignored while the test reads its fixture, and
+`tools/aso_rank.py` never shipping at all despite three docs telling you to run it.
+
+Without credentials, `run_pipeline.py` and `python -m asc_pipeline run` exit 5 with
+the missing variable names, the `.env` path they checked and whether python-dotenv
+is installed — not a traceback. `validate-input`, `import-console` and the whole
+dashboard form (including `/api/validate`) need no credentials at all.
 
 ## Directory map
 

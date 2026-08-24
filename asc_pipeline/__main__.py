@@ -234,6 +234,23 @@ def _update() -> int:
     return EXIT_OK
 
 
+def _load_config_or_exit():
+    """Config problems are the first thing a fresh clone hits, and a traceback is
+    the wrong way to report one. load_config's RuntimeError already names the
+    missing vars, the .env path it checked and whether dotenv is installed — that
+    message IS the fix instructions, so print it and exit instead of burying it
+    under a stack. Caught here at the call site, not around the whole run, so a
+    genuine RuntimeError deeper in the pipeline keeps its traceback.
+    """
+    try:
+        return load_config()
+    except RuntimeError as e:
+        logging.basicConfig(level="INFO", format="%(levelname)s %(name)s: %(message)s")
+        log.error("CONFIG: %s", e)
+        log.error("Copy .env.example to .env and fill it in, or export the variables.")
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="asc-pipeline")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -265,7 +282,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "update":
         return _update()
 
-    cfg = load_config() if args.cmd in ("run", "submit") else None
+    cfg = None
+    if args.cmd in ("run", "submit"):
+        cfg = _load_config_or_exit()
+        if cfg is None:
+            return EXIT_ERROR
     logging.basicConfig(level=getattr(cfg, "log_level", "INFO") if cfg else "INFO",
                         format="%(levelname)s %(name)s: %(message)s")
 

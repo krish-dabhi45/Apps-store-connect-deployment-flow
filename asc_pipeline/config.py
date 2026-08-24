@@ -87,7 +87,13 @@ class Config(BaseModel):
     aso_enabled: bool = True
     aso_concurrency: int = 8               # simultaneous iTunes requests; >12 starts drawing 403s
     aso_timeout_seconds: float = 45.0      # hard deadline for the whole harvest, then fall back
-    aso_cap: int = 24                      # candidates put through reverse-SERP verification
+    # Measured live on the same description: cap 24 -> 15 keywords in 5.3s, cap 48 ->
+    # 23 keywords in 6.3s. The extra second buys the terms that actually fill the
+    # 100-byte field — `blocker` (popularity 64, difficulty 6,078, EASY) and
+    # `incognito` (57) were both invisible at 24. An E2E run at 24 shipped a 40-byte
+    # keyword field because the harvest had no vocabulary left after the name and
+    # subtitle took their share.
+    aso_cap: int = 48                      # candidates put through reverse-SERP verification
     aso_apps_per_seed: int = 12            # competitors pulled per seed (vocabulary breadth)
     aso_anchors: int = 3                   # seeds alphabet-expanded for demand-side long-tail
     aso_subtitle_apps: int = 10            # competitor product pages fetched for their subtitles
@@ -235,7 +241,7 @@ def load_config(env_path: str | os.PathLike = _REPO_ROOT / ".env") -> Config:
         aso_enabled=e.get("ASO_ENABLED", "1") not in ("0", "false", "False"),
         aso_concurrency=int(e.get("ASO_CONCURRENCY", 8)),
         aso_timeout_seconds=float(e.get("ASO_TIMEOUT_SECONDS", 45.0)),
-        aso_cap=int(e.get("ASO_CAP", 24)),
+        aso_cap=int(e.get("ASO_CAP", 48)),
         aso_apps_per_seed=int(e.get("ASO_APPS_PER_SEED", 12)),
         aso_anchors=int(e.get("ASO_ANCHORS", 3)),
         aso_subtitle_apps=int(e.get("ASO_SUBTITLE_APPS", 10)),

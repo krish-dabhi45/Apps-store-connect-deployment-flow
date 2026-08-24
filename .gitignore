@@ -18,8 +18,11 @@ venv/
 .claude/
 .ruff_cache/
 memory.txt
-examples/console
-tools/
+# examples/console holds the two console-importer FIXTURES (fictional acmeapps.com
+# data). They are tracked on purpose: tests/test_importer.py reads them, so
+# ignoring them made the suite crash with FileNotFoundError on every fresh clone.
+tools/failed/
+tools/__pycache__/
 
 # Packaging
 dist/

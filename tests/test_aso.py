@@ -868,6 +868,20 @@ def test_lowercase_title_term_is_capitalised_but_acronyms_survive():
     assert _snap_to_shortlist("Private", rows, "Acme") == "Private"
 
 
+def test_engine_and_config_defaults_do_not_drift():
+    """AsoEngine's own defaults are what tests and tools/aso_rank.py get; Config's
+    are what the pipeline gets. They must be the same numbers."""
+    from asc_pipeline.config import Config
+    cfg = Config(asc_key_id="K", asc_issuer_id="I", asc_p8_path="k.p8", nvidia_api_keys=["x"])
+    eng = AsoEngine()
+    assert (eng.cap, eng.apps_per_seed, eng.anchors, eng.subtitle_apps) == \
+           (cfg.aso_cap, cfg.aso_apps_per_seed, cfg.aso_anchors, cfg.aso_subtitle_apps)
+    assert (eng.concurrency, eng.timeout_seconds, eng.seed_llm) == \
+           (cfg.aso_concurrency, cfg.aso_timeout_seconds, cfg.aso_seed_llm)
+    # 48, not 24: a live E2E at 24 ran the keyword field dry at 40 of 100 bytes.
+    assert cfg.aso_cap == 48
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

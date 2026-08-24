@@ -123,7 +123,7 @@ class AsoEngine:
     """
 
     def __init__(self, *, concurrency: int = 8, timeout_seconds: float = 45.0,
-                 cap: int = 24, apps_per_seed: int = 12, anchors: int = 3,
+                 cap: int = 48, apps_per_seed: int = 12, anchors: int = 3,
                  subtitle_apps: int = 10, seed_llm: bool = False,
                  cache_dir: str | Path = "output/aso/cache",
                  cache_ttl_seconds: float = 7 * 86400,

@@ -115,8 +115,11 @@
   <label class="radio"><input type="checkbox" data-field="deploy.skip_session"> Skip Iris App Privacy phase (opt-out — deploy halts label-less otherwise)</label>
 </div></details>
 
-<details><summary>Import / export JSON</summary><div class="grid">
-  <label class="wide">Paste an existing input.json<textarea id="import-json" rows="6" spellcheck="false"></textarea></label>
+<details open><summary>Import / export JSON</summary><div class="grid">
+  <label class="wide">Load a bundled example
+    <select id="example-pick"><option value="">— pick an example from examples/ —</option></select>
+    <span class="field-msg"></span></label>
+  <label class="wide">…or paste an existing input.json<textarea id="import-json" rows="6" spellcheck="false"></textarea></label>
   <div class="wide btnrow">
     <button type="button" id="btn-import">Load into form</button>
     <button type="button" id="btn-export">Show current JSON</button>
