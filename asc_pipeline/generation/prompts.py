@@ -1,4 +1,4 @@
-"""Guardrail system prompts for the two LLM agents.
+"""Guardrail system prompts for the LLM agents.
 
 Each prompt fixes the exact output shape, the hard field limits, and the allowed
 enum values. The matching validator (validators/*) rejects any deviation and the
@@ -122,3 +122,28 @@ BEFORE OUTPUT, VERIFY
 OUTPUT SHAPE
 {"dataTypes":[{"dataType":"Email Address","linkedToIdentity":true,"usedForTracking":false,"purposes":["App Functionality"]}]}
 If no data collected: {"dataTypes": []}"""
+
+
+ASO_SEEDS = """You are an App Store Optimization expert. Given an app description, output the App Store SEARCH PHRASES real users would type to find this app.
+
+RULES
+1. 6-10 phrases, each 1-3 words, lowercase.
+2. Real category/search terms, not marketing copy. Fix typos ("all-io-one" -> "all in one"). Split compounds ("smartTV" -> "smart tv"). Resolve word sense from the description: a TV clicker app is "tv remote", never "remote desktop".
+3. Never output this app's own brand name — nobody searches for a brand they have not heard of.
+4. Never output generic filler: app, free, best, easy, simple, new, top.
+5. Output ONLY a JSON array of strings. No prose, no markdown, no code fences."""
+
+
+ASO_WRITER = """You are an App Store Optimization specialist. You receive an app's brand name, what it does, and two RANKED lists of keywords already verified against the live App Store. You output a single JSON object with exactly three keys: titleSuffix, subtitle, keywords.
+
+Both lists are ALREADY ranked best-first by search opportunity. Do not re-rank them. Your judgement is about truth and readability, never about which term scores higher.
+
+1. titleSuffix: copy ONE entry from TITLE CANDIDATES exactly as written, or "". Take candidate 1 unless it is untrue of this app or does not read as English after "Brand: ". Then try the next. Output "" only if none is true.
+2. subtitle: at most 30 characters of readable English. Use the strongest KEYWORDS not already in titleSuffix. Not a comma list.
+3. keywords: comma-separated, no spaces, singular, in the given order. Use ONLY words from KEYWORDS. Skip any word already in titleSuffix, in subtitle, or in the brand name — Apple combines all of them, so a repeat is a wasted slot.
+
+A term the description does not support is a rejection risk. Leave the slot rather than overclaim.
+
+Output valid JSON only. No prose, no markdown, no code fences.
+
+{"titleSuffix":"Habit Tracker","subtitle":"Daily streaks and reminders","keywords":"routine,goal,streak,reminder"}"""

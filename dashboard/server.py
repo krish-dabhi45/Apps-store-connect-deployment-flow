@@ -184,7 +184,30 @@ async def api_run_status(run_id: str):
     elapsed = int(time.time() - meta["started_ts"]) if meta.get("started_ts") else None
     return {"ok": True, "run": meta, "running": code is None,
             "exit_code": code, "status": status, "log_tail": tail,
-            "elapsed_s": elapsed}
+            "elapsed_s": elapsed, "listing": manufactured_listing(meta)}
+
+
+def manufactured_listing(meta: dict) -> dict | None:
+    """The three App Store fields the run actually produced, read from the
+    submission JSON run_pipeline.py writes to output/.
+
+    Read, not recomputed — same rule as validation. These are the fields Agent-4a
+    decides, and the operator has no other way to see what ASO chose short of
+    opening the file or reading the log. Byte counts are included because keywords
+    is capped in UTF-8 BYTES, not characters, and an accented term costs two.
+    """
+    bundle, version = meta.get("bundle_id"), meta.get("version")
+    if not (bundle and version):
+        return None
+    path = ROOT / "output" / f"{bundle}-{version}.json"
+    try:
+        listing = json.loads(path.read_text())["listings"][0]
+    except (OSError, ValueError, KeyError, IndexError):
+        return None                      # not manufactured yet, or a shape we do not own
+    return {f: {"text": listing.get(f, ""),
+                "chars": len(listing.get(f, "")),
+                "bytes": len(listing.get(f, "").encode("utf-8"))}
+            for f in ("name", "subtitle", "keywords")}
 
 
 @app.get("/api/runs")

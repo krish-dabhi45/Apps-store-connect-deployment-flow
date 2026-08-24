@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sys
 import uuid
 from dataclasses import dataclass
@@ -27,12 +28,15 @@ from .execution.phase_runner import Handler, Phase
 from .execution.phase_runner import run as run_phases
 from .execution.plan import _review_details, to_deploy_plan
 from .execution.poller import wait_for_build_valid
+from .generation.aso_keywords import AsoEngine
 from .generation.graph import LLMClient, run_manufacture
 from .generation.llm.nvidia_client import NvidiaClient, NvidiaError
 from .generation.llm.pool import KeyPool
 from .halt import PipelineHalt
 from .input_validator import to_concept
 from .raw_input import PipelineInput
+
+log = logging.getLogger(__name__)
 
 
 # Used whenever APPLE_SESSION_STATE_PATH is unset in .env, so a session
@@ -47,18 +51,52 @@ def session_state_path(cfg: Config) -> str:
     return cfg.apple_session_state_path or DEFAULT_SESSION_STATE_PATH
 
 
-def build_llm_client(cfg: Config) -> NvidiaClient:
-    pool = KeyPool(
+def build_key_pool(cfg: Config) -> KeyPool:
+    return KeyPool(
         cfg.nvidia_keys_plain(), rpm=cfg.nvidia_rpm, max_inflight=cfg.nvidia_max_inflight,
         cooldown_default=cfg.nvidia_cooldown_seconds, max_wait=cfg.nvidia_max_wait_seconds,
         breaker_threshold=cfg.nvidia_breaker_threshold,
     )
-    return NvidiaClient(pool, cfg.nvidia_base_url, cfg.nvidia_model,
-                        temperature=cfg.llm_temperature_content,
+
+
+def build_llm_client(cfg: Config, pool: KeyPool | None = None, model: str | None = None,
+                     temperature: float | None = None) -> NvidiaClient:
+    return NvidiaClient(pool or build_key_pool(cfg), cfg.nvidia_base_url,
+                        model or cfg.nvidia_model,
+                        temperature=cfg.llm_temperature_content if temperature is None
+                        else temperature,
                         request_timeout=cfg.llm_request_timeout,
                         max_tokens=cfg.llm_max_tokens,
                         retry_backoff_seconds=cfg.llm_retry_backoff_seconds,
                         retry_backoff_cap_seconds=cfg.llm_retry_backoff_cap_seconds)
+
+
+def build_manufacture_clients(cfg: Config) -> tuple[NvidiaClient, NvidiaClient]:
+    """(content client, ASO writer client).
+
+    The SAME object unless ASO_WRITER_MODEL names a different model, and always the
+    same KeyPool — two pools over one set of keys would each believe they own the
+    full RPM budget and rate-limit each other into 429s.
+    """
+    pool = build_key_pool(cfg)
+    content = build_llm_client(cfg, pool)
+    if not cfg.aso_writer_model or cfg.aso_writer_model == cfg.nvidia_model:
+        return content, content
+    log.info("Agent-4a ASO writer on %s (Agent-1/2 on %s)",
+             cfg.aso_writer_model, cfg.nvidia_model)
+    return content, build_llm_client(cfg, pool, model=cfg.aso_writer_model,
+                                     temperature=cfg.llm_temperature_aso)
+
+
+async def close_llm(*clients) -> None:
+    """Close each distinct client once. build_manufacture_clients returns the same
+    object twice unless ASO_WRITER_MODEL is set, and closing a shared httpx client
+    while a sibling agent is still streaming tears that stream down."""
+    seen = set()
+    for c in clients:
+        if c is not None and id(c) not in seen:
+            seen.add(id(c))
+            await c.aclose()
 
 
 def build_asc_client(cfg: Config) -> AscClient:
@@ -263,14 +301,38 @@ async def ensure_app_stage(asc: AscClient, iris: IrisClient | None,
         version_string=pi.app.version_string)
 
 
+def build_aso_engine(cfg) -> AsoEngine | None:
+    """The Agent-4 engine, or None when ASO_ENABLED=0. Returning None (rather than
+    a disabled engine) is what makes the ASO spur two no-op node traversals, so an
+    opted-out run has byte-for-byte the pre-Agent-4 behaviour and wall clock."""
+    if not cfg.aso_enabled:
+        return None
+    return AsoEngine(
+        concurrency=cfg.aso_concurrency,
+        timeout_seconds=cfg.aso_timeout_seconds,
+        cap=cfg.aso_cap,
+        apps_per_seed=cfg.aso_apps_per_seed,
+        anchors=cfg.aso_anchors,
+        subtitle_apps=cfg.aso_subtitle_apps,
+        seed_llm=cfg.aso_seed_llm,
+        cache_dir=cfg.aso_cache_dir,
+        cache_ttl_seconds=cfg.aso_cache_ttl_hours * 3600,
+    )
+
+
 async def manufacture_stage(client: LLMClient, pi: PipelineInput, max_attempts: int,
-                            privacy_temperature: float = 0.0) -> dict:
+                            privacy_temperature: float = 0.0,
+                            aso: AsoEngine | None = None,
+                            aso_temperature: float | None = None,
+                            aso_client: LLMClient | None = None) -> dict:
     # Copyright formatting lives in generation/field_normalizer.py, inside the graph —
     # doing it here as well meant the same field was built twice, two ways.
     concept = to_concept(pi)
     try:
         out = await run_manufacture(client, concept, max_attempts=max_attempts,
-                                    privacy_temperature=privacy_temperature)
+                                    privacy_temperature=privacy_temperature,
+                                    aso=aso, aso_temperature=aso_temperature,
+                                    aso_client=aso_client)
     except NvidiaError as e:
         # A hard LLM failure (5xx exhausted, key pool exhausted, malformed stream)
         # escapes the graph as NvidiaError. Convert it to the same human-gated

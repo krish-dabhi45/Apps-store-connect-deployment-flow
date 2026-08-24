@@ -18,8 +18,10 @@ import argparse
 import asyncio
 import json
 import logging
+import subprocess
 import sys
 
+from . import __version__
 from .config import Config, load_config
 from .execution.auth.session import SessionAuth
 from .execution.handlers import build_handlers
@@ -29,11 +31,13 @@ from .halt import ConsoleImportError, InputBlocked, install_sigint_hard_exit
 from .orchestrator import (
     PipelineHalt,
     build_asc_client,
-    build_llm_client,
+    build_manufacture_clients,
+    close_llm,
     deploy_stage,
     ensure_app_stage,
     resolve_iris_for_run,
     job_succeeded,
+    build_aso_engine,
     manufacture_stage,
     shape_stage,
     submit_stage,
@@ -56,19 +60,24 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
             log.error("CONSOLE IMPORT BLOCKED: %s", p)
         return EXIT_INPUT
 
-    llm = build_llm_client(cfg)
+    llm, aso_llm = build_manufacture_clients(cfg)
+    # Agent-4's engine (None when ASO_ENABLED=0). Built once per run: it holds no
+    # sockets between calls, so there is nothing to close on a halt path.
+    aso = build_aso_engine(cfg)
 
     # Dry run touches no Apple endpoint: manufacture + shape only.
     if dry_run:
         try:
             submission = await manufacture_stage(llm, pi, cfg.llm_max_attempts,
-                                                 privacy_temperature=cfg.llm_temperature_privacy)
+                                                 privacy_temperature=cfg.llm_temperature_privacy,
+                                                 aso=aso, aso_temperature=cfg.llm_temperature_aso,
+                                                 aso_client=aso_llm)
         except PipelineHalt as e:
             for r in e.reasons:
                 log.error("MANUFACTURE HALT: %s", r)
             return EXIT_MANUFACTURE
         finally:
-            await llm.aclose()
+            await close_llm(llm, aso_llm)
         plan = shape_stage(submission, pi)
         print(json.dumps({"submission": submission, "plan": plan}, indent=2))
         log.info("dry-run: manufacture + shape complete, no deploy")
@@ -86,7 +95,9 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
     # that already exists it is a single overlapped GET, adding no wall-clock.
     mf_task = asyncio.create_task(
         manufacture_stage(llm, pi, cfg.llm_max_attempts,
-                          privacy_temperature=cfg.llm_temperature_privacy))
+                          privacy_temperature=cfg.llm_temperature_privacy,
+                          aso=aso, aso_temperature=cfg.llm_temperature_aso,
+                          aso_client=aso_llm))
     ea_task = asyncio.create_task(ensure_app_stage(asc, iris, pi))
     try:
         submission, app_id = await asyncio.gather(mf_task, ea_task)
@@ -103,7 +114,7 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
         for t in (mf_task, ea_task):
             t.cancel()
         await asyncio.gather(mf_task, ea_task, return_exceptions=True)
-        await llm.aclose()
+        await close_llm(llm, aso_llm)
         if iris is not None:
             await iris.aclose()
 
@@ -200,8 +211,32 @@ def _import_console(input_path: str, out_path: str) -> int:
     return EXIT_OK
 
 
+_REPO = "git+https://github.com/krishdabhibeetonz-dotcom/Apps-store-connect-deployment-flow.git"
+
+
+def _update() -> int:
+    print(f"current version: {__version__}")
+    print("checking for updates...")
+    result = subprocess.run(
+        [sys.executable, "-m", "pip", "install", "--upgrade", _REPO],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        print(f"update failed:\n{result.stderr.strip()}")
+        return EXIT_ERROR
+
+    from importlib.metadata import version as pkg_version
+    new = pkg_version("asc-pipeline")
+    if new == __version__:
+        print(f"already on latest ({__version__})")
+    else:
+        print(f"updated: {__version__} -> {new}")
+    return EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="asc_pipeline")
+    parser = argparse.ArgumentParser(prog="asc-pipeline")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_run = sub.add_parser("run", help="validate -> manufacture -> deploy (stops at manual submit gate)")
@@ -222,8 +257,14 @@ def main(argv: list[str] | None = None) -> int:
     p_imp.add_argument("--input", required=True, help="console document (sections of field/value)")
     p_imp.add_argument("--out", required=True, help="where to write the pipeline input.json")
 
+    sub.add_parser("update", help="update asc-pipeline to the latest version")
+
     install_sigint_hard_exit()
     args = parser.parse_args(argv)
+
+    if args.cmd == "update":
+        return _update()
+
     cfg = load_config() if args.cmd in ("run", "submit") else None
     logging.basicConfig(level=getattr(cfg, "log_level", "INFO") if cfg else "INFO",
                         format="%(levelname)s %(name)s: %(message)s")

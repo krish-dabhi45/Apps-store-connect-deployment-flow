@@ -83,7 +83,31 @@ wrong, and repeating it cannot help.
 | `LLM_MAX_ATTEMPTS` | no | `3` | Repair-loop cap per agent (Agent-1 content, Agent-2 privacy). On exhaustion the agent **halts to the human gate — it never defaults**. |
 | `LLM_TEMPERATURE_CONTENT` | no | `0.7` | Agent-1 Content Generator. Also the NVIDIA client's default temperature. |
 | `LLM_TEMPERATURE_PRIVACY` | no | `0.0` | Agent-2 Privacy Mapper. It is an LLM call (not deterministic); keep temperature at 0 so its data-type→Apple-token mapping is stable. The `dataProtections` are derived deterministically from the input flags, not by the model. |
+| `LLM_TEMPERATURE_ASO` | no | `0.4` | Agent-4a ASO Writer. Lower than Agent-1 because it packs terms that are already verified rather than writing copy — it should not get creative with a keyword table. |
+| `ASO_WRITER_MODEL` | no | *(= `NVIDIA_MODEL`)* | Model for Agent-4a only. Its job is to copy one entry from a shortlist the code already ranked and write ~30 characters of subtitle — selection, not reasoning. A reasoning model bills its whole chain of thought for that: **843s measured** on `stepfun-ai/step-3.7-flash`, against 320s for Agent-1 writing the entire 4000-character description in the same run. Point this at a fast instruct model and Agent-1 keeps the reasoning model where prose quality is decided. Empty, or the same string as `NVIDIA_MODEL`, means one client and one model for everything — no second connection is opened. Either way both clients share one `KeyPool`, so they never double-spend the RPM budget. |
 | `LLM_REQUEST_TIMEOUT` | no | `180` | Per-request read timeout in seconds. Reasoning models (e.g. `step-3.7`) emit thinking tokens before the answer, so a non-streamed completion can take far longer than a normal instruct model. Raise if you see `ReadTimeout`. |
+
+### Agent-4 ASO keyword harvest — consumed by `generation/aso_keywords.py`
+
+Live App Store data, no Apple account and no key. Every value below is wall clock
+on manufacture's critical path, because the spur runs **after** Agent-1 (it needs
+the finished description). A cold harvest is roughly 10-15s; a re-run of the same
+description inside the cache TTL is free. Nothing here can halt a deploy: on
+timeout, transport failure or an empty harvest the run falls back to Agent-1's own
+keywords and logs a warning.
+
+| Var | Required | Default | Notes |
+|---|---|---|---|
+| `ASO_ENABLED` | no | `1` | `0` returns `None` from `build_aso_engine`, which makes the two ASO nodes no-op traversals — byte-for-byte the pre-Agent-4 listing and wall clock. |
+| `ASO_CONCURRENCY` | no | `8` | Simultaneous iTunes requests. This is the single biggest latency lever: the reference serial implementation took ~110s, the same work at 8 in flight takes ~10-15s. Above ~12 Apple starts returning 403s, which the backoff absorbs at the cost of the speed you were buying. |
+| `ASO_TIMEOUT_SECONDS` | no | `45` | Hard deadline covering **every App Store request** the harvest makes — seed validation included. The most a slow Apple endpoint can ever add to a deploy. The `ASO_SEED_LLM` generation is deliberately **not** charged against it: it is an LLM call governed by `LLM_REQUEST_TIMEOUT`, and billing a 164-594s generation to a 45s budget made the spur time out on every single run. |
+| `ASO_CAP` | no | `24` | Candidates put through reverse-SERP verification. Each costs one search; raising it buys recall and wall clock. |
+| `ASO_APPS_PER_SEED` | no | `12` | Competitors pulled per seed — how much competitor vocabulary the harvest sees. |
+| `ASO_ANCHORS` | no | `3` | Seed phrases alphabet-expanded (26 autocomplete calls each) for demand-side long-tail. The largest single request block. |
+| `ASO_SUBTITLE_APPS` | no | `10` | Competitor product pages fetched for their subtitle — Apple's second-heaviest keyword field, absent from the public lookup API, so it costs a full page fetch each. |
+| `ASO_SEED_LLM` | no | `0` | Let the pipeline's own LLM read the description for seed phrases. **Off by default**: it is one full generation on manufacture's critical path — 164s and 594s measured for the two manufacture calls on `stepfun-ai/step-3.7-flash` — against ~1-2s for the heuristic seeder. Both paths end in the same Apple autocomplete validation, which is what actually settles word sense; the LLM's edge is messy human input (typos, `smartTV`), and Agent-1's description is already clean prose. Worth turning on for `tools/aso_rank.py --llm`, where a human is waiting and quality beats latency. |
+| `ASO_CACHE_DIR` | no | `output/aso/cache` | Harvests keyed by description + country + every knob above. |
+| `ASO_CACHE_TTL_HOURS` | no | `168` | 7 days. A re-run of an unchanged description does zero HTTP and zero LLM calls. |
 
 ### Deploy — consumed by `execution/jobs.py`, `execution/phase_runner.py`
 

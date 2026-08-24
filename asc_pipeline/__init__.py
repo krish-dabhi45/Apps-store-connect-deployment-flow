@@ -1,7 +1,8 @@
 """ASC submission pipeline.
 
 Two sections:
-  - manufacture: input.json -> metadata.json  (pure, no network)
+  - manufacture: input.json -> metadata.json  (LLM agents + the Agent-4 ASO
+    harvest; reads the live App Store, writes nothing to Apple)
   - deploy: 3 phases (validate -> push-API -> push-session), Postgres-durable
 
 Ground truth for field names/enums is resources/openapi/latest.json

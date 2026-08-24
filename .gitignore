@@ -19,3 +19,9 @@ venv/
 .ruff_cache/
 memory.txt
 examples/console
+tools/
+
+# Packaging
+dist/
+build/
+*.egg-info/

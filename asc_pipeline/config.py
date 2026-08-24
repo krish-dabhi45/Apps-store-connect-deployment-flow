@@ -8,6 +8,7 @@ Grouped by the subsystem that consumes each value:
   ASC_*      -> auth/jwt_token.py (ES256 JWT) and deploy/asc_client.py
   NVIDIA_*   -> llm/pool.py and the concrete LLM client
   LLM_*      -> manufacture/graph.py (repair attempts, agent temperatures)
+  ASO_*      -> generation/aso_keywords.py (Agent-4 keyword harvest budget)
   JOB_*      -> deploy/jobs.py (durable store)
   DEPLOY_*   -> deploy/state_machine.py
   POLL_*     -> the appVersionState poller
@@ -69,6 +70,35 @@ class Config(BaseModel):
     llm_max_attempts: int = 3              # per-field repair-loop cap before halt-to-human
     llm_temperature_content: float = 0.7   # Agent-1 content generator
     llm_temperature_privacy: float = 0.0   # Agent-2 privacy mapper (LLM, temp 0 for stable token mapping)
+    llm_temperature_aso: float = 0.4       # Agent-4a ASO writer (packing verified terms, not inventing copy)
+    # Agent-4a copies one entry from a pre-ranked shortlist and writes ~30 characters
+    # of subtitle. That is selection, not reasoning, and a reasoning model bills its
+    # full chain of thought for it — 843s on stepfun-ai/step-3.7-flash in a live run,
+    # longer than Agent-1 spent writing the whole 4000-char description. Point this at
+    # a fast instruct model and Agent-1 keeps the reasoning model for prose. Empty =
+    # use NVIDIA_MODEL for both.
+    aso_writer_model: str = ""
+
+    # --- ASO_* : Agent-4 keyword harvest (generation/aso_keywords.py) ---------
+    # Every value here is a latency knob. Raising cap/anchors buys keyword recall
+    # and costs wall clock on manufacture's critical path; aso_timeout_seconds is
+    # the hard ceiling that cost can ever reach before the run falls back to
+    # Agent-1's own keywords.
+    aso_enabled: bool = True
+    aso_concurrency: int = 8               # simultaneous iTunes requests; >12 starts drawing 403s
+    aso_timeout_seconds: float = 45.0      # hard deadline for the whole harvest, then fall back
+    aso_cap: int = 24                      # candidates put through reverse-SERP verification
+    aso_apps_per_seed: int = 12            # competitors pulled per seed (vocabulary breadth)
+    aso_anchors: int = 3                   # seeds alphabet-expanded for demand-side long-tail
+    aso_subtitle_apps: int = 10            # competitor product pages fetched for their subtitles
+    # OFF by default: the seed call is one full generation on manufacture's critical
+    # path (164s and 594s measured on stepfun-ai/step-3.7-flash), against ~1-2s for
+    # the heuristic seeder — which is autocomplete-validated against Apple, so word
+    # sense is settled by the store, not by grammar. Its edge is messy human input
+    # (typos, compounds); Agent-1's description is already clean prose.
+    aso_seed_llm: bool = False
+    aso_cache_dir: str = "output/aso/cache"
+    aso_cache_ttl_hours: int = 168         # 7 days; a re-run inside the TTL does zero HTTP
 
     # --- Deploy durable store + runner ---
     job_db_path: str = "asc_jobs.db"       # sqlite path, or a Postgres DSN in production
@@ -200,6 +230,18 @@ def load_config(env_path: str | os.PathLike = _REPO_ROOT / ".env") -> Config:
         llm_max_attempts=int(e.get("LLM_MAX_ATTEMPTS", 3)),
         llm_temperature_content=float(e.get("LLM_TEMPERATURE_CONTENT", 0.7)),
         llm_temperature_privacy=float(e.get("LLM_TEMPERATURE_PRIVACY", 0.0)),
+        llm_temperature_aso=float(e.get("LLM_TEMPERATURE_ASO", 0.4)),
+        aso_writer_model=e.get("ASO_WRITER_MODEL", ""),
+        aso_enabled=e.get("ASO_ENABLED", "1") not in ("0", "false", "False"),
+        aso_concurrency=int(e.get("ASO_CONCURRENCY", 8)),
+        aso_timeout_seconds=float(e.get("ASO_TIMEOUT_SECONDS", 45.0)),
+        aso_cap=int(e.get("ASO_CAP", 24)),
+        aso_apps_per_seed=int(e.get("ASO_APPS_PER_SEED", 12)),
+        aso_anchors=int(e.get("ASO_ANCHORS", 3)),
+        aso_subtitle_apps=int(e.get("ASO_SUBTITLE_APPS", 10)),
+        aso_seed_llm=e.get("ASO_SEED_LLM", "0") not in ("0", "false", "False"),
+        aso_cache_dir=e.get("ASO_CACHE_DIR", "output/aso/cache"),
+        aso_cache_ttl_hours=int(e.get("ASO_CACHE_TTL_HOURS", 168)),
         job_db_path=e.get("JOB_DB_PATH", "asc_jobs.db"),
         deploy_max_attempts_per_phase=int(e.get("DEPLOY_MAX_ATTEMPTS_PER_PHASE", 3)),
         poll_interval_seconds=int(e.get("POLL_INTERVAL_SECONDS", 30)),

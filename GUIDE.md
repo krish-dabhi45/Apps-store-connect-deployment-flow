@@ -70,10 +70,12 @@ Run one layer at a time:
 
 ## 2. Run the manufacture graph **[NOW]**
 
-Three steps run concurrently: Agent-1 Content and Agent-2 Privacy call the model,
-the Field Normalizer does not. Each agent's system prompt fixes a **JSON** output
-shape, which is then parsed and validated against the exact expected shape
-(limits, enums). Supply your own client:
+Three branches run concurrently: Agent-1 Content and Agent-2 Privacy call the
+model, the Field Normalizer does not. Agent-1's branch continues into the ASO
+spur — Agent-4 turns its finished description into SERP-verified keywords and
+Agent-4a packs them into name/subtitle/keywords. Each agent's system prompt fixes
+a **JSON** output shape, which is then parsed and validated against the exact
+expected shape (limits, enums). Supply your own client:
 
 ```python
 import asyncio
@@ -105,11 +107,28 @@ privacy data-type/purpose names, release/territory/price formats); on a
 JSON-parse or validation failure the output is regenerated with the exact error
 fed back, up to `max_attempts`, then **halts to a human gate — never defaults**.
 
-> Two of the three steps call the model. Agent-2 skips it entirely when the input
-> declares no data collection, and the **Field Normalizer makes no network call at
-> all** — copyright, `releaseType`, territories and price are deterministic
-> transforms of `input.json`, validated by the same `normalize_rules` checks that
-> used to police the model's answer.
+> Agent-2 skips the model entirely when the input declares no data collection, and
+> the **Field Normalizer makes no network call at all** — copyright, `releaseType`,
+> territories and price are deterministic transforms of `input.json`, validated by
+> the same `normalize_rules` checks that used to police the model's answer.
+
+> **The ASO spur** (`aso=` on `run_manufacture`) is opt-in per call and enabled by
+> default from `.env` (`ASO_ENABLED=1`). Pass `aso=None` — the default when you
+> call `run_manufacture` yourself — and the two ASO nodes are no-op traversals, so
+> the listing and the wall clock are exactly what they were before Agent-4 existed.
+> With an engine, expect ~5-15s for a cold harvest and nothing for a re-run of an
+> unchanged description. `ASO_SEED_LLM` is off by default — turning it on adds one
+> full generation (minutes on a reasoning model) ahead of any App Store request. It never halts: a timeout, a transport failure, an empty
+> harvest or an exhausted writer repair loop all ship Agent-1's own
+> already-validated name/subtitle/keywords instead.
+>
+> ```python
+> from asc_pipeline.generation.aso_keywords import AsoEngine
+> out = await run_manufacture(client, concept, aso=AsoEngine(), aso_temperature=0.4)
+> ```
+>
+> To see the harvest on its own, without the graph:
+> `python tools/aso_rank.py --desc "your app description" --llm`
 
 ---
 
@@ -461,7 +480,7 @@ halt/failure · `5` other error.
 What happens, in order:
 
 1. **Input Validator** — hard-blocks on missing legal / unconfirmed DSA declarations, before any LLM call costs money.
-2. **Manufacture ∥ Provision app (concurrent)** — manufacture runs two LLM agents plus the deterministic Field Normalizer, each validated and repaired on failure; at the same time `ensure_app` finds the app by `bundle_id` and, if it does not exist, registers the bundle ID (REST) and creates the app on the Iris backend, then reads it back on REST. The two share no data, so provisioning hides under LLM latency — for an existing app it is a single overlapped GET. The resolved app id is seeded into the job so the deploy phase skips its own lookup.
+2. **Manufacture ∥ Provision app (concurrent)** — manufacture runs Agent-1 Content and Agent-2 Privacy plus the deterministic Field Normalizer, each validated and repaired on failure, and continues Agent-1's branch into Agent-4 (ASO keyword harvest, live App Store) and Agent-4a (ASO writer); at the same time `ensure_app` finds the app by `bundle_id` and, if it does not exist, registers the bundle ID (REST) and creates the app on the Iris backend, then reads it back on REST. The two share no data, so provisioning hides under LLM latency — for an existing app it is a single overlapped GET. The resolved app id is seeded into the job so the deploy phase skips its own lookup.
 3. **Deploy shaping** — splits fields across three ASC resources (AppInfoLocalization / AppStoreVersionLocalization / AppStoreVersion); `bundle_id` and SKU pass through untouched.
 4. **Deploy phases** — VALIDATE → PUSH-API (JWT, reconcile; uses the pre-resolved app id) → PUSH-SESSION (Iris), each durable and resumable.
 5. **Stop at the manual Submit gate** — `run` never auto-submits. It prints the `submit` command to run after you review in App Store Connect.

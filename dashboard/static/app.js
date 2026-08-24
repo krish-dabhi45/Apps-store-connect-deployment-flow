@@ -399,7 +399,9 @@ $("#btn-deploy").onclick = async () => {
 const STAGES = [
   { re: /input valid:/, label: "Input validated (front gate)" },
   { re: /App Store Connect: /, label: "ASC checked — app/version assessed" },
-  { re: /manufacture ok:/, label: "Content manufactured (Agent-1/2/3)" },
+  { re: /agent4_aso: \d+ verified keywords|agent4_aso: cache hit/,
+    label: "ASO keywords harvested (Agent-4, live App Store)" },
+  { re: /manufacture ok:/, label: "Content manufactured (Agent-1/2 + ASO writer)" },
   { re: /submission stored:/, label: "Submission JSON stored to output/" },
   { re: /deploy ok:/, label: "Deployed — pushed to App Store Connect" },
   { re: /review submission created:|already submitted/, label: "Submitted to App Review" },
@@ -449,6 +451,42 @@ function renderStages(log, running, exitCode) {
   }
 }
 
+// Apple's own caps, so an over-long field is visible here rather than at push time.
+const FIELD_CAPS = { name: 30, subtitle: 30, keywords: 100 };
+const ASO_RE = /agent4_aso: (\d+) verified keywords in ([\d.]+)s/;
+const ASO_CACHE_RE = /agent4_aso: cache hit \((\d+) keywords\)/;
+const ASO_FELL_BACK_RE = /falling back to Agent-1 keywords|keeping Agent-1's/;
+
+// The three fields Agent-4a decides. Without this the operator's only view of what
+// ASO chose is the raw log or the submission file on disk.
+function renderListing(listing, log) {
+  const box = $("#run-listing");
+  if (!listing) { box.className = "hidden"; return; }
+  const live = ASO_RE.exec(log);
+  const cached = ASO_CACHE_RE.exec(log);
+  let note;
+  if (ASO_FELL_BACK_RE.test(log)) {
+    note = "ASO fell back — these are Agent-1's own fields (see the log for why).";
+  } else if (live) {
+    note = `${live[1]} SERP-verified keywords harvested in ${live[2]}s.`;
+  } else if (cached) {
+    note = `${cached[1]} keywords served from cache — no App Store requests.`;
+  } else {
+    note = "ASO spur did not run (ASO_ENABLED=0).";
+  }
+  box.className = "banner ok";
+  box.innerHTML = "<strong>App Store listing produced</strong>" +
+    `<div class="muted">${note}</div><ul>` +
+    Object.entries(listing).map(([field, v]) => {
+      const cap = FIELD_CAPS[field];
+      const used = field === "keywords" ? v.bytes : v.chars;
+      const unit = field === "keywords" ? "bytes" : "chars";
+      const over = used > cap ? ' class="err"' : "";
+      return `<li><strong>${field}</strong> <span${over}>(${used}/${cap} ${unit})</span><br>` +
+             `<code>${(v.text || "(empty)").replace(/</g, "&lt;")}</code></li>`;
+    }).join("") + "</ul>";
+}
+
 const fmtElapsed = (s) => s == null ? "" :
   ` · elapsed ${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
 
@@ -464,6 +502,7 @@ async function watchRun(runId) {
       ` · pid ${d.run.pid} · started ${d.run.started_at}${fmtElapsed(d.elapsed_s)}`;
     $("#run-cmd").textContent = `$ ${d.run.cmd || ""}`;
     renderStages(d.log_tail || "", d.running, d.exit_code);
+    renderListing(d.listing, d.log_tail || "");
     const logEl = $("#run-log");
     const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
     logEl.textContent = d.log_tail || "(backend started — waiting for first log line)";

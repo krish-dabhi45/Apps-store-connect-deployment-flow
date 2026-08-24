@@ -45,10 +45,12 @@ from asc_pipeline.orchestrator import (
     assess_progress,
     build_asc_client,
     resolve_iris_for_run,
-    build_llm_client,
+    build_manufacture_clients,
+    close_llm,
     deploy_stage,
     ensure_app_stage,
     job_succeeded,
+    build_aso_engine,
     manufacture_stage,
     review_submit_blockers,
     session_state_path,
@@ -137,19 +139,24 @@ async def run(args: argparse.Namespace) -> int:
         out_path.write_text(json.dumps(submission, indent=2, ensure_ascii=False) + "\n")
         log.info("submission stored: %s", out_path)
 
-    llm = build_llm_client(cfg)
+    llm, aso_llm = build_manufacture_clients(cfg)
+    # Agent-4's engine (None when ASO_ENABLED=0). Built once per run: it holds no
+    # sockets between calls, so there is nothing to close on a halt path.
+    aso = build_aso_engine(cfg)
 
     # 2. Dry run: manufacture + shape only, no Apple contact.
     if args.dry_run:
         try:
             submission = await manufacture_stage(
-                llm, pi, cfg.llm_max_attempts, privacy_temperature=cfg.llm_temperature_privacy)
+                llm, pi, cfg.llm_max_attempts, privacy_temperature=cfg.llm_temperature_privacy,
+                aso=aso, aso_temperature=cfg.llm_temperature_aso,
+                aso_client=aso_llm)
         except PipelineHalt as e:
             for r in e.reasons:
                 log.error("MANUFACTURE HALT: %s", r)
             return EXIT_MANUFACTURE
         finally:
-            await llm.aclose()
+            await close_llm(llm, aso_llm)
         _store(submission)
         plan = shape_stage(submission, pi)
         print(json.dumps({"submission": submission, "plan": plan}, indent=2))
@@ -215,7 +222,9 @@ async def run(args: argparse.Namespace) -> int:
         async def _deploy_once() -> object:
             submission, app_id = await asyncio.gather(
                 manufacture_stage(llm, pi, cfg.llm_max_attempts,
-                                  privacy_temperature=cfg.llm_temperature_privacy),
+                                  privacy_temperature=cfg.llm_temperature_privacy,
+                                  aso=aso, aso_temperature=cfg.llm_temperature_aso,
+                                  aso_client=aso_llm),
                 ensure_app_stage(asc, iris, pi))
             _store(submission)
             plan = shape_stage(submission, pi)
@@ -251,7 +260,7 @@ async def run(args: argparse.Namespace) -> int:
         return await _submit_if_gated(store.get(job.id).payload)
     finally:
         await asc.aclose()
-        await llm.aclose()
+        await close_llm(llm, aso_llm)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "asc-pipeline"
+dynamic = ["version"]
+description = "App Store Connect deployment pipeline — manufacture, deploy, and submit apps from the CLI."
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.13",
+    "httpx>=0.28",
+    "PyJWT>=2.13",
+    "cryptography>=48,<49",
+    "langgraph>=1.2",
+    "websockets>=15",
+    "PyYAML>=6",
+    "python-dotenv>=1.2",
+]
+
+[project.optional-dependencies]
+dashboard = [
+    "fastapi>=0.141",
+    "uvicorn>=0.52",
+    "Jinja2>=3.1",
+]
+
+[project.scripts]
+asc-pipeline = "asc_pipeline.__main__:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "asc_pipeline.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["asc_pipeline*"]
+
+[tool.setuptools.package-data]
+asc_pipeline = ["py.typed"]

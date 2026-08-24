@@ -28,7 +28,10 @@ blocking on it.
 
 ## Architecture
 
-Two sections. Manufacture is a pure function; deploy is durable and phased.
+Two sections. Manufacture is a single in-process pass; deploy is durable and
+phased. Manufacture reaches the network only for the LLM calls and the Agent-4
+ASO harvest, and neither writes anything to Apple — the first mutating call to
+App Store Connect is Phase 2.
 
 ```
 input.json  (app, concept, legal, urls, privacy, review, deploy, monetization,
@@ -42,15 +45,23 @@ input.json  (app, concept, legal, urls, privacy, review, deploy, monetization,
    │                   session cookies) → read back on REST. Idempotent; the
    │                   REST find is one GET overlapped with LLM latency.
    │
-SECTION 1 — MANUFACTURE  (pure, no network)     LangGraph, 2 LLM agents + 1 pure step
+SECTION 1 — MANUFACTURE       LangGraph, 4 LLM agents + 1 pure step
    │   START ─fan out─► Agent-1 Content   (LLM → JSON → validate limits + ageRating → repair)
+   │                    │
+   │                    ├► Agent-4 ASO Keywords  (description in; live App Store SERP +
+   │                    │                         competitor subtitles + autocomplete →
+   │                    │                         reverse-SERP verify → ranked keywords)
+   │                    └► Agent-4a ASO Writer   (LLM: ranked table + description →
+   │                                              title suffix / subtitle / keywords)
    │                    Agent-2 Privacy   (LLM temp 0 → JSON → Apple privacy data-type names;
    │                                       skips the model entirely when nothing is collected)
    │                    Field Normalizer  (NO LLM — deterministic code:
    │                                       copyright/releaseType/territories/pricePoint)
    │                    (repair loop halts to human after N attempts; never defaults)
    │   converge ─────► aggregator → Submission  (bundle_id/sku passthrough intact,
-   │                                              + reviewNotes + privacyUsages)
+   │                                              + reviewNotes + privacyUsages;
+   │                                              name/subtitle/keywords from Agent-4a
+   │                                              when the ASO spur produced them)
    ▼
 Submission
    │
@@ -66,6 +77,63 @@ SECTION 2 — DEPLOY  (Postgres-durable job, halt boundary between phases)
 Hard manual Submit gate → create review submission → STOP: version UNDER REVIEW
 (appVersionState = WAITING_FOR_REVIEW). Apple's review (approval → live) is not waited on.
 ```
+
+**Which keyword lands in the title.** Apple weights the app name heaviest, so that
+slot is decided by arithmetic in `aso_keywords.opportunity`, not by the model:
+`popularity / (1 + log10(1 + difficulty))`, weighted by word count (a 2-word phrase
+beats a generic single word and a narrow 3-word tail). Ranking by raw popularity
+sends the title to unwinnable head terms — `browsing`, pop 66, whose top three
+results carry ~1M ratings each. Ranking by Apple's tier is worse: on a live harvest
+"highest-popularity EASY term" picked `desktop web browser` for a private AI
+browser, tied with `private ai rewriter` and broken arbitrarily by the model. On
+that same harvest, opportunity ranks `private` (pop 70 / 49k competitors) and
+`web browser` first. Agent-4a receives the top four as a shortlist and may only
+copy one of them; an off-list answer is snapped back to the top candidate in code,
+never through a repair round trip. Terms whose words are all already in the
+registered name are excluded — Apple indexes the name, so `Acme Browser: Browser`
+spends the heaviest field on a word it already ranks for.
+
+Autocomplete noise never reaches the title. Alphabet expansion asks Apple for
+`private browser a`..`private browser z`, which returns real queries
+(`private browser vpn`, `private browser incognito`) mixed with junk
+(`private browser dip`, `private browser deluxe`, `web browser sms`). Reverse-SERP
+cannot separate them — both return the same competitors, because the first two
+words dominate the search. The modifier word is the discriminator: a real one is
+vocabulary this niche or this app actually uses, so a candidate whose words are not
+in the competitor titles, subtitles, descriptions, the app description or the seeds
+is dropped **before** verification, which also saves the reverse-SERP search it
+would have cost. On a live harvest this took 19 terms to 13 clean ones and cut the
+run from 8.2s to 7.6s.
+
+The 100-byte keyword field is then filled deterministically. Models stop early — a
+live run returned `web,browsing`, 12 bytes used and 88 of Apple's budget wasted —
+so whatever the writer leaves unspent is topped up from the same ranked list, in
+the same order, skipping any word the name or subtitle already carries.
+
+The ASO spur is the one part of manufacture that touches the network, and the
+only part that hangs off another agent — it consumes Agent-1's finished
+description, so it cannot fan out from START. Agent-2 and the Normalizer keep
+their own START edges and still run concurrently with it. A cold harvest costs
+~5-15s (bounded-concurrency httpx, hard `ASO_TIMEOUT_SECONDS` deadline over every
+App Store request, on-disk cache keyed by the description); a re-run of an
+unchanged description costs nothing. It can never halt a deploy: a timeout, a transport failure, an empty
+harvest or an exhausted writer repair loop all fall back to Agent-1's own
+already-validated name/subtitle/keywords. `ASO_ENABLED=0` removes it entirely.
+
+The dashboard shows the spur: a run's stage list gains an "ASO keywords harvested"
+step driven by the pipeline's own `agent4_aso` log lines, and a finished run renders
+the three fields it produced with their char/byte usage against Apple's caps, read
+from the submission JSON rather than recomputed.
+
+**Where the wall clock goes.** Measured end to end on `stepfun-ai/step-3.7-flash`:
+Agent-1 320s, Agent-2 80s (concurrent with it), the ASO harvest 8s, Agent-4a 712s.
+The LLM calls are the pipeline, not the network. Agent-4a is the one that does not
+need a reasoning model — it copies one entry from a shortlist the code has already
+ranked and writes ~30 characters — so `ASO_WRITER_MODEL` points it at a fast
+instruct model while Agent-1 keeps the reasoning model for prose. Both clients
+share one `KeyPool`; unset, there is one client and one model as before. Manufacture
+makes at most three LLM calls (Agent-1, Agent-2, Agent-4a) and only two when the
+input declares no data collection — Agent-2 short-circuits without calling a model.
 
 Orchestration is a Postgres/SQLite job table + an async state machine, **not
 Temporal** — the volume is low and human-gated, so durable resume from a job row
@@ -90,6 +158,10 @@ is enough. LangGraph is used only for the manufacture agent graph.
 | [asc_pipeline/input_validator.py](asc_pipeline/input_validator.py) | Input Validator (hard-block legal/DSA) | done |
 | [asc_pipeline/generation/llm/nvidia_client.py](asc_pipeline/generation/llm/nvidia_client.py) | concrete NVIDIA client over the pool (per-agent, per-call temperature) | done |
 | [asc_pipeline/generation/field_normalizer.py](asc_pipeline/generation/field_normalizer.py) | Field Normalizer — copyright / releaseType / territories / pricePoint, deterministic, replaces the former Agent-3 | done, tested |
+| [asc_pipeline/generation/aso_keywords.py](asc_pipeline/generation/aso_keywords.py) | Agent-4 — description → SERP-verified ranked keywords (concurrent httpx, cached, deadline-bounded) | done, tested |
+| [asc_pipeline/generation/aso_writer.py](asc_pipeline/generation/aso_writer.py) | Agent-4a — ranked terms + description gist → title suffix / subtitle / keywords, fitted to Apple's caps | done, tested |
+| [asc_pipeline/generation/aso_score.py](asc_pipeline/generation/aso_score.py) | Pure keyword tokenizer + fitted popularity model — no network, no state | done, tested |
+| [tools/aso_rank.py](tools/aso_rank.py) | Run the Agent-4 stage standalone on any description | done |
 | [asc_pipeline/execution/plan.py](asc_pipeline/execution/plan.py) | deploy shaping into the 3 ASC resources | done |
 | [asc_pipeline/execution/handlers.py](asc_pipeline/execution/handlers.py) | phase handlers bound to the ASC client | done |
 | [asc_pipeline/execution/iris_client.py](asc_pipeline/execution/iris_client.py) | Iris backend client (cookie auth) — `POST /iris/v1/apps` app creation + App Privacy data usages (list/delete/create/publish); endpoints ported from tddworks/asc-cli and fastlane spaceship | done, **live-verified** |
