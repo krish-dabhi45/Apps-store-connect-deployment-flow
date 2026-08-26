@@ -245,6 +245,23 @@ async def api_run_status(run_id: str):
             "elapsed_s": elapsed, "listing": manufactured_listing(meta)}
 
 
+@app.post("/api/runs/{run_id}/stop")
+async def api_stop_run(run_id: str):
+    run = RUNS.get(run_id)
+    if run is None:
+        return JSONResponse({"ok": False, "message": "unknown or expired run"},
+                            status_code=404)
+    proc = run.get("proc")
+    if proc is None or proc.poll() is not None:
+        return {"ok": True, "message": "already finished", "stopped": False}
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    return {"ok": True, "message": "deployment stopped", "stopped": True}
+
+
 def manufactured_listing(meta: dict) -> dict | None:
     """The three App Store fields the run actually produced, read from the
     submission JSON run_pipeline.py writes to output/.

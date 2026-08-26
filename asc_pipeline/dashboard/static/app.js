@@ -509,8 +509,13 @@ function renderListing(listing, log) {
 const fmtElapsed = (s) => s == null ? "" :
   ` · elapsed ${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
 
+let currentRunId = null;
+
 async function watchRun(runId) {
+  currentRunId = runId;
   $("#run-panel").classList.remove("hidden");
+  const stopBtn = $("#btn-stop");
+  if (stopBtn) stopBtn.classList.remove("hidden");
   const tick = async () => {
     const d = await (await fetch(`/api/runs/${runId}`)).json();
     if (!d.ok) return;
@@ -526,7 +531,12 @@ async function watchRun(runId) {
     const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
     logEl.textContent = d.log_tail || "(backend started — waiting for first log line)";
     if (atBottom) logEl.scrollTop = logEl.scrollHeight;
-    if (d.running) setTimeout(tick, 2000);
+    if (d.running) {
+      setTimeout(tick, 2000);
+    } else {
+      if (stopBtn) stopBtn.classList.add("hidden");
+      currentRunId = null;
+    }
   };
   tick();
   $("#run-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -698,3 +708,96 @@ $("#btn-export").onclick = () => {
   pre.textContent = JSON.stringify(buildInput(), null, 2);
   pre.classList.remove("hidden");
 };
+
+/* ═══════════════════════════════════════════
+   Theme toggle
+   ═══════════════════════════════════════════ */
+(function initTheme() {
+  const saved = localStorage.getItem("asc-theme");
+  if (saved) document.documentElement.setAttribute("data-theme", saved);
+  else document.documentElement.setAttribute("data-theme", "dark");
+})();
+
+const themeBtn = $("#theme-toggle");
+if (themeBtn) {
+  themeBtn.onclick = () => {
+    const current = document.documentElement.getAttribute("data-theme");
+    const next = current === "light" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", next);
+    localStorage.setItem("asc-theme", next);
+  };
+}
+
+/* ═══════════════════════════════════════════
+   Sidebar navigation
+   ═══════════════════════════════════════════ */
+const sidebarNav = $("#sidebar-nav");
+if (sidebarNav) {
+  sidebarNav.addEventListener("click", (e) => {
+    const item = e.target.closest("[data-target]");
+    if (!item) return;
+    const target = document.getElementById(item.dataset.target);
+    if (!target) return;
+    target.open = true;
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+    sidebarNav.querySelectorAll(".nav-item").forEach((n) => n.classList.remove("active"));
+    item.classList.add("active");
+  });
+
+  const sections = [...sidebarNav.querySelectorAll("[data-target]")].map((btn) => ({
+    btn,
+    el: document.getElementById(btn.dataset.target),
+  })).filter((s) => s.el);
+
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const match = sections.find((s) => s.el === entry.target);
+      if (match) {
+        sidebarNav.querySelectorAll(".nav-item").forEach((n) => n.classList.remove("active"));
+        match.btn.classList.add("active");
+      }
+    }
+  }, { rootMargin: "-20% 0px -60% 0px" });
+
+  sections.forEach((s) => observer.observe(s.el));
+}
+
+/* ═══════════════════════════════════════════
+   Stop deployment
+   ═══════════════════════════════════════════ */
+const stopBtn = $("#btn-stop");
+if (stopBtn) {
+  stopBtn.onclick = async () => {
+    if (!currentRunId) return;
+    stopBtn.disabled = true;
+    const origText = stopBtn.innerHTML;
+    stopBtn.textContent = "Stopping…";
+    try {
+      const res = await fetch(`/api/runs/${currentRunId}/stop`, { method: "POST" });
+      const d = await res.json();
+      if (d.ok && d.stopped) {
+        banner("Deployment stopped.", "err");
+      }
+    } catch { /* tick() will pick up the finished state */ }
+    finally {
+      stopBtn.disabled = false;
+      stopBtn.innerHTML = origText;
+    }
+  };
+}
+
+/* ═══════════════════════════════════════════
+   Mobile sidebar toggle
+   ═══════════════════════════════════════════ */
+const mobileToggle = $("#mobile-toggle");
+const sidebar = $("#sidebar");
+if (mobileToggle && sidebar) {
+  mobileToggle.onclick = () => sidebar.classList.toggle("open");
+  document.addEventListener("click", (e) => {
+    if (sidebar.classList.contains("open") &&
+        !sidebar.contains(e.target) && e.target !== mobileToggle) {
+      sidebar.classList.remove("open");
+    }
+  });
+}
