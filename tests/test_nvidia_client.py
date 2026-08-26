@@ -266,3 +266,22 @@ if __name__ == "__main__":
         fn()
         print("PASS", fn.__name__)
     print(f"\n{len(fns)} passed")
+
+
+def test_zero_request_timeout_disables_read_timeout_but_keeps_connect():
+    """request_timeout<=0 => wait as long as the model needs (no read timeout),
+    while an unreachable endpoint still fails fast via the connect timeout."""
+    client, _ = make_client(lambda r: httpx.Response(200, content=sse("x")),
+                            request_timeout=0)
+    t = client._http.timeout
+    assert t.read is None and t.write is None and t.pool is None, t
+    assert t.connect == 15.0, t
+
+    client2, _ = make_client(lambda r: httpx.Response(200, content=sse("x")),
+                             request_timeout=180)
+    assert client2._http.timeout.read == 180, client2._http.timeout
+
+
+if __name__ == "__main__":
+    test_zero_request_timeout_disables_read_timeout_but_keeps_connect()
+    print("OK: zero timeout waits indefinitely, connect stays bounded")

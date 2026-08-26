@@ -53,9 +53,11 @@ class Config(BaseModel):
     nvidia_max_wait_seconds: float = 120.0
     nvidia_breaker_threshold: int = 5
     # Per-request read timeout (seconds). Reasoning models (e.g. step-3.7) emit
-    # thinking tokens before the answer, so a non-streamed completion can take
-    # far longer than a normal instruct model. Raise this if you see ReadTimeout.
-    llm_request_timeout: float = 180.0
+    # thinking tokens before the answer, so a completion can take far longer than a
+    # normal instruct model. This is the per-chunk read timeout on the streamed
+    # response; 0 (the default) means "no read timeout — wait as long as the model
+    # needs". Set a positive number of seconds only if you want to bound the wait.
+    llm_request_timeout: float = 0.0
     # Cap on generated tokens per completion. None = provider default, which for
     # a reasoning model's thinking budget can be large enough to blow past
     # llm_request_timeout on nearly every call. Set once you know how many
@@ -229,7 +231,7 @@ def load_config(env_path: str | os.PathLike = _APP_HOME / ".env") -> Config:
         nvidia_cooldown_seconds=float(e.get("NVIDIA_COOLDOWN_SECONDS", 5.0)),
         nvidia_max_wait_seconds=float(e.get("NVIDIA_MAX_WAIT_SECONDS", 120.0)),
         nvidia_breaker_threshold=int(e.get("NVIDIA_BREAKER_THRESHOLD", 5)),
-        llm_request_timeout=float(e.get("LLM_REQUEST_TIMEOUT", 180.0)),
+        llm_request_timeout=float(e.get("LLM_REQUEST_TIMEOUT", 0.0)),
         llm_max_tokens=int(e["LLM_MAX_TOKENS"]) if e.get("LLM_MAX_TOKENS") else None,
         llm_retry_backoff_seconds=float(e.get("LLM_RETRY_BACKOFF_SECONDS", 2.0)),
         llm_retry_backoff_cap_seconds=float(e.get("LLM_RETRY_BACKOFF_CAP_SECONDS", 30.0)),

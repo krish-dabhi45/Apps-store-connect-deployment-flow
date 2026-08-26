@@ -52,8 +52,15 @@ class NvidiaClient:
         self._sleep = sleep  # injectable so retry tests run without real waiting
         base = base_url.rstrip("/")
         self._url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
-        timeout = httpx.Timeout(connect=15.0, read=request_timeout,
-                                write=request_timeout, pool=request_timeout)
+        # The completion is streamed (stream=True), so `read` is the max wait for
+        # the NEXT chunk — the first chunk included. A reasoning model thinks for
+        # minutes before emitting a token, so any finite read timeout shorter than
+        # that aborts every attempt with ReadTimeout before a byte arrives. A value
+        # <= 0 disables the read/write/pool timeouts entirely — wait as long as the
+        # model needs. `connect` stays finite so an unreachable endpoint still fails
+        # fast instead of hanging forever.
+        rw = None if request_timeout <= 0 else request_timeout
+        timeout = httpx.Timeout(connect=15.0, read=rw, write=rw, pool=rw)
         self._http = httpx.AsyncClient(transport=transport, timeout=timeout)
 
     async def aclose(self) -> None:
