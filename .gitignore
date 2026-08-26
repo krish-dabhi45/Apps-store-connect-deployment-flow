@@ -8,6 +8,7 @@ apple_storage_state.json
 *.db
 metadata.json
 output/
+runs/
 
 # Python
 __pycache__/
@@ -21,8 +22,6 @@ memory.txt
 
 tools/failed/
 tools/__pycache__/
-
-asc_pipeline.egg-info
 
 # Packaging
 dist/

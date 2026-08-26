@@ -186,13 +186,13 @@ def _raw_env_value(env_path: str | os.PathLike, key: str) -> str | None:
     return None
 
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent
+_APP_HOME = Path.home() / ".asc-pipeline"
 
 
 _REQUIRED_KEYS = ("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_P8_PATH")
 
 
-def load_config(env_path: str | os.PathLike = _REPO_ROOT / ".env") -> Config:
+def load_config(env_path: str | os.PathLike = _APP_HOME / ".env") -> Config:
     env_path = Path(env_path)
     env_file_found = env_path.is_file()
     if load_dotenv is not None and env_file_found:

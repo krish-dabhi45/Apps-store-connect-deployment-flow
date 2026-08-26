@@ -16,7 +16,7 @@ from pathlib import Path
 from . import limits
 
 _CURSE_HASHES_PATH = (
-    Path(__file__).resolve().parents[2] / "resources" / "precheck" / "curse_words_en_us.txt"
+    Path(__file__).resolve().parent.parent / "resources" / "precheck" / "curse_words_en_us.txt"
 )
 
 

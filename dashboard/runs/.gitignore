@@ -1,4 +1,0 @@
-# Run artifacts: the input.json, log and metadata for every launched run.
-# Local audit trail, never committed.
-*
-!.gitignore

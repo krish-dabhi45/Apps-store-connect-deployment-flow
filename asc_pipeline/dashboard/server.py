@@ -28,23 +28,20 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ValidationError
 
-ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+from ..config import load_config
+from ..halt import InputBlocked
+from ..input_validator import validate_input
+from ..orchestrator import assess_progress, build_asc_client
+from ..raw_input import PipelineInput
 
-from asc_pipeline.config import load_config                      # noqa: E402
-from asc_pipeline.halt import InputBlocked                       # noqa: E402
-from asc_pipeline.input_validator import validate_input          # noqa: E402
-from asc_pipeline.orchestrator import assess_progress, build_asc_client  # noqa: E402
-from asc_pipeline.raw_input import PipelineInput                 # noqa: E402
-
-HERE = Path(__file__).resolve().parent
-RUNS_DIR = HERE / "runs"
+PKG_DIR = Path(__file__).resolve().parent
+CWD = Path.cwd()
+RUNS_DIR = CWD / "runs"
 RUNS_DIR.mkdir(exist_ok=True)
 
 app = FastAPI(title="ASC Deployment Dashboard")
-app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
-templates = Jinja2Templates(directory=HERE / "templates")
+app.mount("/static", StaticFiles(directory=PKG_DIR / "static"), name="static")
+templates = Jinja2Templates(directory=PKG_DIR / "templates")
 
 # In-memory registry of launched pipeline processes; metadata is also persisted
 # next to each run's input/log files so a server restart still shows history.
@@ -93,7 +90,7 @@ def _asset_version() -> str:
     stamp = 0.0
     for name in ("app.js", "app.css"):
         try:
-            stamp = max(stamp, (HERE / "static" / name).stat().st_mtime)
+            stamp = max(stamp, (PKG_DIR / "static" / name).stat().st_mtime)
         except OSError:
             pass
     return str(int(stamp))
@@ -105,7 +102,7 @@ async def index(request: Request):
                                       {"asset_v": _asset_version()})
 
 
-EXAMPLES_DIR = ROOT / "examples"
+EXAMPLES_DIR = CWD / "examples"
 
 
 def _example_names() -> list[str]:
@@ -169,7 +166,7 @@ async def api_submit(body: SubmitBody):
     asc_info = None
     if body.mode != "dry-run":
         try:
-            cfg = load_config(ROOT / ".env")
+            cfg = load_config(CWD / ".env")
             cfg.validate_runtime()
         except Exception as e:
             return JSONResponse({"ok": False, "stage": "asc-config", "errors": [
@@ -197,10 +194,10 @@ async def api_submit(body: SubmitBody):
     log_path = RUNS_DIR / f"{run_id}.log"
     input_path.write_text(json.dumps(body.input, indent=2, ensure_ascii=False) + "\n")
 
-    cmd = [sys.executable, str(ROOT / "run_pipeline.py"),
+    cmd = [sys.executable, "-m", "asc_pipeline", "run",
            "--input", str(input_path)] + MODE_FLAGS[body.mode]
     log_f = open(log_path, "w")
-    proc = subprocess.Popen(cmd, cwd=ROOT, stdout=log_f, stderr=subprocess.STDOUT,
+    proc = subprocess.Popen(cmd, cwd=str(CWD), stdout=log_f, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL)
     meta = {"run_id": run_id, "pid": proc.pid, "mode": body.mode,
             "bundle_id": pi.app.bundle_id, "version": pi.app.version_string,
@@ -260,7 +257,7 @@ def manufactured_listing(meta: dict) -> dict | None:
     bundle, version = meta.get("bundle_id"), meta.get("version")
     if not (bundle and version):
         return None
-    path = ROOT / "output" / f"{bundle}-{version}.json"
+    path = CWD / "output" / f"{bundle}-{version}.json"
     try:
         listing = json.loads(path.read_text())["listings"][0]
     except (OSError, ValueError, KeyError, IndexError):

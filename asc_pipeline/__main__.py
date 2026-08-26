@@ -1,25 +1,59 @@
 """CLI entrypoint.
 
-    python -m asc_pipeline run    --input input.json [--dry-run]
-    python -m asc_pipeline submit --job <job-id> [--wait]
-    python -m asc_pipeline validate-input --input input.json
-
-`run` executes: input validation -> manufacture -> shape -> deploy phases, then
-STOPS at the hard manual submit gate (it does not auto-submit). `submit` creates
-the review submission for an already-deployed job and then STOPS with a success
-banner — the app is UNDER REVIEW. Apple's review takes days-to-weeks and is not
-waited on. `--wait` only waits for the uploaded build to finish processing before
-submitting (not for the review itself).
+    asc-pipeline                 start the dashboard
+    asc-pipeline setup           interactive first-time config
+    asc-pipeline run  --input f  validate -> manufacture -> deploy
+    asc-pipeline submit --job id create review submission
+    asc-pipeline update          pull latest from GitHub
+    asc-pipeline --version       print version
 """
 
 from __future__ import annotations
+
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit(f"asc-pipeline requires Python 3.11+, found {sys.version}")
+
+_REQUIRED_PACKAGES = [
+    ("pydantic", "pydantic"),
+    ("httpx", "httpx"),
+    ("jwt", "PyJWT"),
+    ("cryptography", "cryptography"),
+    ("langgraph", "langgraph"),
+    ("websockets", "websockets"),
+    ("yaml", "PyYAML"),
+    ("dotenv", "python-dotenv"),
+    ("fastapi", "fastapi"),
+    ("uvicorn", "uvicorn"),
+    ("jinja2", "Jinja2"),
+]
+
+
+def _check_deps() -> None:
+    missing = []
+    for mod, pkg in _REQUIRED_PACKAGES:
+        try:
+            __import__(mod)
+        except ImportError:
+            missing.append(pkg)
+    if missing:
+        sys.exit(
+            f"missing dependencies: {', '.join(missing)}\n"
+            f"install with: pip install {' '.join(missing)}"
+        )
+
+
+_check_deps()
 
 import argparse
 import asyncio
 import json
 import logging
+import os
+import re
 import subprocess
-import sys
+from pathlib import Path
 
 from . import __version__
 from .config import Config, load_config
@@ -47,6 +81,122 @@ log = logging.getLogger("asc_pipeline")
 
 EXIT_OK, EXIT_INPUT, EXIT_MANUFACTURE, EXIT_DEPLOY, EXIT_ERROR = 0, 2, 3, 4, 5
 
+APP_HOME = Path.home() / ".asc-pipeline"
+
+
+def _ensure_home() -> Path:
+    for d in (APP_HOME, APP_HOME / "secrets", APP_HOME / "output",
+              APP_HOME / "output" / "aso" / "cache", APP_HOME / "runs"):
+        d.mkdir(parents=True, exist_ok=True)
+    return APP_HOME
+
+
+# ---------------------------------------------------------------------------
+# setup
+# ---------------------------------------------------------------------------
+
+_SETUP_FIELDS = [
+    ("ASC_KEY_ID", "ASC Key ID (from AuthKey_<KEYID>.p8 filename)"),
+    ("ASC_ISSUER_ID", "ASC Issuer ID (Users and Access > Integrations)"),
+    ("ASC_P8_PATH", "full path to your AuthKey .p8 file"),
+    ("NVIDIA_API_KEYS", "NVIDIA NIM API key(s), comma-separated"),
+]
+
+
+def _setup() -> int:
+    home = _ensure_home()
+    env_path = home / ".env"
+    if env_path.exists():
+        resp = input(f"config exists at {env_path}. overwrite? [y/N] ").strip().lower()
+        if resp != "y":
+            print("aborted")
+            return EXIT_OK
+
+    print(f"\nasc-pipeline setup  (config dir: {home})\n" + "-" * 50)
+
+    values = {}
+    for key, prompt in _SETUP_FIELDS:
+        while True:
+            val = input(f"  {prompt}: ").strip()
+            if val:
+                values[key] = val
+                break
+            print(f"    required")
+
+    bundled = Path(__file__).resolve().parent / ".env.example"
+    if bundled.is_file():
+        content = bundled.read_text()
+        for key, val in values.items():
+            content = re.sub(rf"^{key}=.*$", f"{key}={val}", content, flags=re.MULTILINE)
+        content = re.sub(
+            r"^JOB_DB_PATH=.*$",
+            f"JOB_DB_PATH={home / 'asc_jobs.db'}",
+            content, flags=re.MULTILINE,
+        )
+        content = re.sub(
+            r"^ASO_CACHE_DIR=.*$",
+            f"ASO_CACHE_DIR={home / 'output' / 'aso' / 'cache'}",
+            content, flags=re.MULTILINE,
+        )
+    else:
+        content = "\n".join(f"{k}={v}" for k, v in values.items()) + "\n"
+        content += f"JOB_DB_PATH={home / 'asc_jobs.db'}\n"
+        content += f"ASO_CACHE_DIR={home / 'output' / 'aso' / 'cache'}\n"
+
+    env_path.write_text(content)
+    print(f"\nwrote {env_path}")
+    print(f"config dir: {home}")
+    print("\nstart the dashboard:")
+    print("    asc-pipeline")
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# dashboard (default command)
+# ---------------------------------------------------------------------------
+
+def _dashboard(port: int) -> int:
+    env_path = APP_HOME / ".env"
+    if not env_path.exists():
+        print("not configured yet — run 'asc-pipeline setup' first")
+        return EXIT_ERROR
+    _ensure_home()
+    os.chdir(APP_HOME)
+    import uvicorn
+    print(f"dashboard: http://localhost:{port}")
+    print(f"config:    {APP_HOME}")
+    uvicorn.run("asc_pipeline.dashboard.server:app", host="0.0.0.0", port=port)
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# update
+# ---------------------------------------------------------------------------
+
+_REPO = "git+https://github.com/krishdabhibeetonz-dotcom/Apps-store-connect-deployment-flow.git"
+
+
+def _update() -> int:
+    print(f"current: {__version__}")
+    result = subprocess.run(
+        [sys.executable, "-m", "pip", "install", "--upgrade", _REPO],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        print(f"update failed:\n{result.stderr.strip()}")
+        return EXIT_ERROR
+    from importlib.metadata import version as pkg_version
+    new = pkg_version("asc-pipeline")
+    if new == __version__:
+        print(f"already on latest ({__version__})")
+    else:
+        print(f"updated: {__version__} -> {new}")
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# run / submit / validate / import (unchanged logic)
+# ---------------------------------------------------------------------------
 
 async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
     try:
@@ -61,11 +211,8 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
         return EXIT_INPUT
 
     llm, aso_llm = build_manufacture_clients(cfg)
-    # Agent-4's engine (None when ASO_ENABLED=0). Built once per run: it holds no
-    # sockets between calls, so there is nothing to close on a halt path.
     aso = build_aso_engine(cfg)
 
-    # Dry run touches no Apple endpoint: manufacture + shape only.
     if dry_run:
         try:
             submission = await manufacture_stage(llm, pi, cfg.llm_max_attempts,
@@ -86,13 +233,8 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
     cfg.validate_runtime()
     store = JobStore(cfg.job_db_path)
     asc = build_asc_client(cfg)
-    session = SessionAuth(cfg.apple_id, cfg.apple_session_state_path)  # for the deploy privacy phase
-    # In-flow session step: only asks for a session when the app must be created;
-    # an existing app is reused with none. Set APPLE_SESSION_STATE_PATH to skip it.
+    session = SessionAuth(cfg.apple_id, cfg.apple_session_state_path)
     iris = await resolve_iris_for_run(cfg, asc, pi)
-    # Manufacture (LLM-bound) and app provisioning (REST/Iris-bound) share no data
-    # and run concurrently, so provisioning hides under LLM latency — for an app
-    # that already exists it is a single overlapped GET, adding no wall-clock.
     mf_task = asyncio.create_task(
         manufacture_stage(llm, pi, cfg.llm_max_attempts,
                           privacy_temperature=cfg.llm_temperature_privacy,
@@ -107,10 +249,6 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
         await asc.aclose()
         return EXIT_MANUFACTURE if e.stage == "manufacture" else EXIT_DEPLOY
     finally:
-        # If one stage failed, the other may still be mid-flight. Cancel and await
-        # it BEFORE closing the clients, otherwise aclose() yanks the socket out
-        # from under a running request — which surfaced as spurious "transport
-        # error" retries against an already-closed client.
         for t in (mf_task, ea_task):
             t.cancel()
         await asyncio.gather(mf_task, ea_task, return_exceptions=True)
@@ -135,7 +273,7 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
     if plan["manual_submit"]:
         print(f"\nMetadata pushed and verified. MANUAL SUBMIT GATE.\n"
               f"Review in App Store Connect, then run:\n"
-              f"    python -m asc_pipeline submit --job {job.id} --wait\n")
+              f"    asc-pipeline submit --job {job.id} --wait\n")
     return EXIT_OK
 
 
@@ -207,78 +345,63 @@ def _import_console(input_path: str, out_path: str) -> int:
             print(f"\n{status.upper()} ({len(rows)})")
             for c in rows:
                 print(f"  {c.section}.{c.field}: {c.detail}")
-    print(f"\nwrote {out_path} — verify with: python -m asc_pipeline validate-input --input {out_path}")
+    print(f"\nwrote {out_path} — verify with: asc-pipeline validate-input --input {out_path}")
     return EXIT_OK
 
 
-_REPO = "git+https://github.com/krishdabhibeetonz-dotcom/Apps-store-connect-deployment-flow.git"
-
-
-def _update() -> int:
-    print(f"current version: {__version__}")
-    print("checking for updates...")
-    result = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "--upgrade", _REPO],
-        capture_output=True, text=True,
-    )
-    if result.returncode != 0:
-        print(f"update failed:\n{result.stderr.strip()}")
-        return EXIT_ERROR
-
-    from importlib.metadata import version as pkg_version
-    new = pkg_version("asc-pipeline")
-    if new == __version__:
-        print(f"already on latest ({__version__})")
-    else:
-        print(f"updated: {__version__} -> {new}")
-    return EXIT_OK
-
+# ---------------------------------------------------------------------------
+# config loader with friendly error
+# ---------------------------------------------------------------------------
 
 def _load_config_or_exit():
-    """Config problems are the first thing a fresh clone hits, and a traceback is
-    the wrong way to report one. load_config's RuntimeError already names the
-    missing vars, the .env path it checked and whether dotenv is installed — that
-    message IS the fix instructions, so print it and exit instead of burying it
-    under a stack. Caught here at the call site, not around the whole run, so a
-    genuine RuntimeError deeper in the pipeline keeps its traceback.
-    """
     try:
-        return load_config()
+        return load_config(APP_HOME / ".env")
     except RuntimeError as e:
         logging.basicConfig(level="INFO", format="%(levelname)s %(name)s: %(message)s")
         log.error("CONFIG: %s", e)
-        log.error("Copy .env.example to .env and fill it in, or export the variables.")
+        log.error("Run 'asc-pipeline setup' to configure.")
         return None
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="asc-pipeline")
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    sub = parser.add_subparsers(dest="cmd", required=True)
+# ---------------------------------------------------------------------------
+# main — no subcommand = dashboard
+# ---------------------------------------------------------------------------
 
-    p_run = sub.add_parser("run", help="validate -> manufacture -> deploy (stops at manual submit gate)")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="asc-pipeline",
+        description="App Store Connect deployment pipeline.",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("--port", type=int, default=8787, help="dashboard port (default: 8787)")
+    sub = parser.add_subparsers(dest="cmd")
+
+    sub.add_parser("setup", help="interactive first-time configuration")
+    sub.add_parser("update", help="update to the latest version")
+
+    p_run = sub.add_parser("run", help="validate -> manufacture -> deploy")
     p_run.add_argument("--input", required=True)
-    p_run.add_argument("--dry-run", action="store_true", help="manufacture + shape only, no deploy")
+    p_run.add_argument("--dry-run", action="store_true")
 
     p_sub = sub.add_parser("submit", help="create the review submission for a deployed job")
     p_sub.add_argument("--job", required=True)
-    p_sub.add_argument("--wait", action="store_true",
-                       help="wait for the uploaded build to finish processing before submitting "
-                            "(does NOT wait for Apple's review)")
+    p_sub.add_argument("--wait", action="store_true")
 
-    p_val = sub.add_parser("validate-input", help="check an input.json without running anything")
+    p_val = sub.add_parser("validate-input", help="check an input.json")
     p_val.add_argument("--input", required=True)
 
-    p_imp = sub.add_parser("import-console",
-                           help="convert an ASC console-shaped document to pipeline input.json")
-    p_imp.add_argument("--input", required=True, help="console document (sections of field/value)")
-    p_imp.add_argument("--out", required=True, help="where to write the pipeline input.json")
-
-    sub.add_parser("update", help="update asc-pipeline to the latest version")
+    p_imp = sub.add_parser("import-console", help="convert console document to pipeline input")
+    p_imp.add_argument("--input", required=True)
+    p_imp.add_argument("--out", required=True)
 
     install_sigint_hard_exit()
     args = parser.parse_args(argv)
 
+    # no subcommand = start dashboard
+    if args.cmd is None:
+        return _dashboard(args.port)
+    if args.cmd == "setup":
+        return _setup()
     if args.cmd == "update":
         return _update()
 

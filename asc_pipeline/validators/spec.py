@@ -18,7 +18,7 @@ import json
 from functools import cache
 from pathlib import Path
 
-_SPEC_PATH = Path(__file__).resolve().parents[2] / "resources" / "openapi" / "latest.json"
+_SPEC_PATH = Path(__file__).resolve().parent.parent / "resources" / "openapi" / "latest.json"
 
 # Success signal — the value the deploy poller waits for, on the appVersionState attribute.
 SUCCESS_APP_VERSION_STATE = "READY_FOR_DISTRIBUTION"

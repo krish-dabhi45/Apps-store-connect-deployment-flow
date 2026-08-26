@@ -67,12 +67,8 @@ _DEFAULT_STATE_PATH = "secrets/apple_storage_state.json"
 # cron entry, `python -m asc_pipeline` from another folder). A missed cache is a
 # Keychain prompt, so the path that exists purely to avoid prompting became the
 # thing causing them.
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-# Persistent cache for the derived AES key. pyenv/homebrew Python is ad-hoc signed,
-# so macOS will NOT durably honor "Always Allow" for it — it re-prompts on every
-# run. Caching the derived key to a 0600 file under gitignored secrets/ means the
-# Keychain is touched ONCE, then never again until the file is deleted.
-_DEFAULT_KEY_CACHE = str(_REPO_ROOT / "secrets" / ".chrome_safe_storage_key")
+_APP_HOME = Path.home() / ".asc-pipeline"
+_DEFAULT_KEY_CACHE = str(_APP_HOME / "secrets" / ".chrome_safe_storage_key")
 
 
 def _chrome_root() -> Path:
