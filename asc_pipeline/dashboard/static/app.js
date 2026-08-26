@@ -450,10 +450,10 @@ function renderStages(log, running, exitCode) {
   const done = STAGES.map((s) => s.re.test(log));
   const current = done.indexOf(false);
   $("#run-stages").innerHTML = STAGES.map((s, i) => {
-    let cls = "pending", dot = "○";
-    if (done[i]) { cls = "done"; dot = "✓"; }
-    else if (running && i === current) { cls = "running"; dot = "●"; }
-    return `<li class="${cls}">${dot} ${s.label}</li>`;
+    let cls = "pending", icon = `<span style="opacity:.3">${i + 1}</span>`;
+    if (done[i]) { cls = "done"; icon = "✓"; }
+    else if (running && i === current) { cls = "running"; icon = "●"; }
+    return `<div class="stage-step ${cls}"><div class="stage-node">${icon}</div><div class="stage-label">${s.label}</div></div>`;
   }).join("");
 
   const errLines = failureLines(log);
