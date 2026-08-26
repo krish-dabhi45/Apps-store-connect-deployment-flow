@@ -26,9 +26,9 @@ class AppIdentity(BaseModel):
     model_config = ConfigDict(extra="forbid")
     bundle_id: str                      # passthrough, never modified
     # SKU is account-unique, immutable once the app exists, and never shown to
-    # customers, so reusing the bundle id is a valid and common convention. Leave
-    # it out and it defaults to bundle_id; set it explicitly to use a different
-    # scheme. Either way it is passthrough — never modified downstream.
+    # customers, so we force it EQUAL to the bundle id (see the validator below).
+    # Kept as an accepted field only so inputs that still carry a "sku" load; any
+    # value here is overridden with bundle_id.
     sku: str = ""
     # Passthrough, not Agent-1-generated, despite the architecture diagram
     # listing "Primary/Secondary Category" under Agent-1: category placement
@@ -59,9 +59,10 @@ class AppIdentity(BaseModel):
     user_access: Literal["FULL", "LIMITED"] | None = None
 
     @model_validator(mode="after")
-    def _sku_defaults_to_bundle_id(self) -> "AppIdentity":
-        if not self.sku:
-            self.sku = self.bundle_id
+    def _sku_equals_bundle_id(self) -> "AppIdentity":
+        # SKU is always the bundle id — no divergence allowed. Any provided sku is
+        # overridden, so the two can never drift apart.
+        self.sku = self.bundle_id
         return self
 
 

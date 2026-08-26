@@ -75,7 +75,7 @@ function buildInput() {
 
   const input = {
     app: {
-      bundle_id: v("app.bundle_id"), sku: v("app.sku"),
+      bundle_id: v("app.bundle_id"),
       primary_category: v("app.primary_category"), version_string: v("app.version_string"),
       copyright: v("app.copyright"), primary_locale: v("app.primary_locale"),
       platform: v("app.platform"), name: v("app.name"),
@@ -309,7 +309,7 @@ async function post(url, payload) {
 // default. That list reads like a broken document rather than "you have not loaded
 // anything yet", so the empty case is named for what it is.
 function formIsEmpty(input) {
-  return !input.app.bundle_id && !input.app.name && !input.app.sku
+  return !input.app.bundle_id && !input.app.name
     && !input.concept.pitch && !input.app.version_string;
 }
 

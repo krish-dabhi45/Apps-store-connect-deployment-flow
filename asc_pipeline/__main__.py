@@ -73,6 +73,7 @@ from .orchestrator import (
     job_succeeded,
     build_aso_engine,
     manufacture_stage,
+    session_state_path,
     shape_stage,
     submit_stage,
 )
@@ -278,7 +279,13 @@ async def _run(cfg: Config, input_path: str, dry_run: bool,
     cfg.validate_runtime()
     store = JobStore(cfg.job_db_path)
     asc = build_asc_client(cfg)
-    session = SessionAuth(cfg.apple_id, cfg.apple_session_state_path)
+    # session_state_path(cfg), NOT the raw cfg.apple_session_state_path: the latter
+    # is None unless APPLE_SESSION_STATE_PATH is set, which pointed the PUSH_SESSION
+    # phase at a null path — so cookie_header() raised and recover(None) short-
+    # circuited without ever reading Chrome, halting even when a session had been
+    # captured or pasted. The dashboard paste, resolve_iris_for_run, and Chrome
+    # recovery all write to session_state_path(cfg); the deploy phase must read it.
+    session = SessionAuth(cfg.apple_id, session_state_path(cfg))
     iris = await resolve_iris_for_run(cfg, asc, pi)
     mf_task = asyncio.create_task(
         manufacture_stage(llm, pi, cfg.llm_max_attempts,
