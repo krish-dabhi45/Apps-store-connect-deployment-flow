@@ -178,46 +178,6 @@ async def index(request: Request):
                                       {"asset_v": _asset_version()})
 
 
-EXAMPLES_DIR = CWD / "examples"
-
-
-def _example_names() -> list[str]:
-    """Bundled input.json examples, top level only.
-
-    examples/console/ holds App Store Connect console exports, which are a
-    different schema handled by console_importer.py — offering them here would
-    hand the form a document the contract rejects by design.
-    """
-    if not EXAMPLES_DIR.is_dir():
-        return []
-    return sorted(p.name for p in EXAMPLES_DIR.glob("*.json"))
-
-
-@app.get("/api/examples")
-async def api_examples():
-    """Names only. The form fetches one by name when the operator picks it."""
-    return {"examples": _example_names()}
-
-
-@app.get("/api/examples/{name}")
-async def api_example(name: str):
-    """One example, by exact name.
-
-    Matched against the directory listing rather than joined onto a path: a name
-    is served only if it is already one of the files we chose to publish, so
-    "../.env" and friends are not rejected by a filter — they simply never match.
-    """
-    if name not in _example_names():
-        return JSONResponse({"ok": False, "message": f"no such example {name!r}"},
-                            status_code=404)
-    try:
-        return {"ok": True, "name": name,
-                "input": json.loads((EXAMPLES_DIR / name).read_text())}
-    except (OSError, ValueError) as e:
-        return JSONResponse({"ok": False, "message": f"{name} is not readable JSON: {e}"},
-                            status_code=500)
-
-
 @app.post("/api/validate")
 async def api_validate(body: SubmitBody):
     errors = field_errors(body.input)

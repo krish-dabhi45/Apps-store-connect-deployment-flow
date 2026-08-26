@@ -671,37 +671,6 @@ function loadIntoForm(parsed, sourceLabel) {
   return s;
 }
 
-// The examples ship with the repo; without this the only way in is pasting JSON,
-// so Validate on a blank form reports version_string / pitch / the two legal
-// radios every single time.
-(async () => {
-  const sel = $("#example-pick");
-  if (!sel) return;
-  try {
-    const d = await (await fetch("/api/examples")).json();
-    for (const name of d.examples || []) {
-      const o = document.createElement("option");
-      o.value = name;
-      o.textContent = name.replace(/\.json$/, "");
-      sel.appendChild(o);
-    }
-    if (!(d.examples || []).length) sel.disabled = true;
-  } catch {
-    sel.disabled = true;              // server unreachable; the paste box still works
-  }
-  sel.onchange = async () => {
-    if (!sel.value) return;
-    clearErrors();
-    const d = await (await fetch(`/api/examples/${encodeURIComponent(sel.value)}`)).json();
-    if (!d.ok) {
-      banner(d.message || "Could not read that example.", "err");
-      return;
-    }
-    $("#import-json").value = JSON.stringify(d.input, null, 2);
-    loadIntoForm(d.input, sel.value);
-  };
-})();
-
 $("#btn-import").onclick = () => {
   clearErrors();
   let parsed;
