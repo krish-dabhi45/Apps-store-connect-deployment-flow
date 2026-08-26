@@ -406,6 +406,7 @@ $("#btn-deploy").onclick = async () => {
         <strong>Deployment run</strong> panel below — it shows each stage as the process reaches it,
         with the live log. Log file: <code>${esc(d.log)}</code></p>`);
     watchRun(d.run_id);
+    if (typeof loadHistory === "function") loadHistory();
   } finally {
     btn.disabled = false;
   }
@@ -464,7 +465,7 @@ function renderStages(log, running, exitCode) {
       errLines.slice(-8).map((l) => `<li><code>${l.replace(/</g, "&lt;")}</code></li>`).join("") + "</ul>";
   } else if (GATE_RE.test(log)) {
     errBox.className = "banner ok";
-    errBox.textContent = "Stopped at the manual submit gate (deploy-only mode) — re-run in Full mode to submit.";
+    errBox.textContent = "Deployed and stopped at the manual submit gate. Press “Submit to App Review” above to submit this exact build — no re-deploy needed.";
   } else {
     errBox.className = "hidden";
   }
@@ -510,12 +511,20 @@ const fmtElapsed = (s) => s == null ? "" :
   ` · elapsed ${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
 
 let currentRunId = null;
+let submittableRunId = null;   // a finished, deployed-but-not-submitted run
+
+// Deployed and sitting at the manual gate, not yet submitted → the "Submit to
+// App Review" button can finish it without a re-deploy.
+const DEPLOYED_RE = /deploy ok: job=/;
+const SUBMITTED_RE = /review submission created:|already submitted/;
 
 async function watchRun(runId) {
   currentRunId = runId;
   $("#run-panel").classList.remove("hidden");
   const stopBtn = $("#btn-stop");
+  const submitBtn = $("#btn-submit-review");
   if (stopBtn) stopBtn.classList.remove("hidden");
+  if (submitBtn) submitBtn.classList.add("hidden");
   const tick = async () => {
     const d = await (await fetch(`/api/runs/${runId}`)).json();
     if (!d.ok) return;
@@ -525,16 +534,20 @@ async function watchRun(runId) {
       `<code>${d.run.bundle_id}</code> v${d.run.version} · mode ${d.run.mode}` +
       ` · pid ${d.run.pid} · started ${d.run.started_at}${fmtElapsed(d.elapsed_s)}`;
     $("#run-cmd").textContent = `$ ${d.run.cmd || ""}`;
-    renderStages(d.log_tail || "", d.running, d.exit_code);
-    renderListing(d.listing, d.log_tail || "");
+    const log = d.log_tail || "";
+    renderStages(log, d.running, d.exit_code);
+    renderListing(d.listing, log);
     const logEl = $("#run-log");
     const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
-    logEl.textContent = d.log_tail || "(backend started — waiting for first log line)";
+    logEl.textContent = log || "(backend started — waiting for first log line)";
     if (atBottom) logEl.scrollTop = logEl.scrollHeight;
     if (d.running) {
       setTimeout(tick, 2000);
     } else {
       if (stopBtn) stopBtn.classList.add("hidden");
+      const canSubmit = DEPLOYED_RE.test(log) && !SUBMITTED_RE.test(log);
+      submittableRunId = canSubmit ? runId : null;
+      if (submitBtn) submitBtn.classList.toggle("hidden", !canSubmit);
       currentRunId = null;
     }
   };
@@ -715,18 +728,19 @@ $("#btn-export").onclick = () => {
 (function initTheme() {
   const saved = localStorage.getItem("asc-theme");
   if (saved) document.documentElement.setAttribute("data-theme", saved);
-  else document.documentElement.setAttribute("data-theme", "dark");
 })();
 
-const themeBtn = $("#theme-toggle");
-if (themeBtn) {
-  themeBtn.onclick = () => {
-    const current = document.documentElement.getAttribute("data-theme");
-    const next = current === "light" ? "dark" : "light";
-    document.documentElement.setAttribute("data-theme", next);
-    localStorage.setItem("asc-theme", next);
-  };
+function toggleTheme() {
+  const current = document.documentElement.getAttribute("data-theme");
+  const next = current === "dark" ? "light" : "dark";
+  if (next === "light") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", next);
+  localStorage.setItem("asc-theme", next === "light" ? "" : next);
 }
+const themeBtn = $("#theme-toggle");
+if (themeBtn) themeBtn.onclick = toggleTheme;
+const themeBtn2 = $("#theme-toggle-topbar");
+if (themeBtn2) themeBtn2.onclick = toggleTheme;
 
 /* ═══════════════════════════════════════════
    Sidebar navigation
@@ -783,6 +797,169 @@ if (stopBtn) {
     finally {
       stopBtn.disabled = false;
       stopBtn.innerHTML = origText;
+    }
+  };
+}
+
+/* ═══════════════════════════════════════════
+   Operations & configuration
+   ═══════════════════════════════════════════ */
+
+const yn = (b) => (b ? "✓" : "✗");
+
+function renderHealth(d) {
+  const box = $("#health-box");
+  if (!box) return;
+  if (!d.configured) {
+    box.className = "wide banner err";
+    box.innerHTML = "<strong>Not configured.</strong> Enter your credentials below and press " +
+      "<strong>Save configuration</strong> — the dashboard writes <code>" + esc(d.env_path) + "</code>.";
+    return;
+  }
+  if (!d.ok) {
+    box.className = "wide banner err";
+    box.innerHTML = `<strong>Configuration problem:</strong> ${esc(d.message || "unusable")}`;
+    return;
+  }
+  box.className = "wide banner ok";
+  box.innerHTML = "<strong>Status</strong>" + dl([
+    ["ASC Key ID", esc(d.asc_key_id)],
+    [".p8 key file", `${yn(d.asc_p8_exists)} <code>${esc(d.asc_p8_path)}</code>`],
+    ["NVIDIA keys", `${d.nvidia_key_count} loaded`],
+    ["ASO harvest", d.aso_enabled ? "on" : "off"],
+    ["Apple ID", esc(d.apple_id || "— (not set)")],
+    ["ASC web session", d.session_fresh
+      ? "fresh — ready to create apps"
+      : `not usable — ${esc(d.session_reason || "none saved")}. Paste a Cookie header below.`],
+  ]);
+}
+
+async function loadHealth() {
+  try {
+    const d = await (await fetch("/api/config")).json();
+    renderHealth(d);
+    // Pre-fill non-secret fields so the operator sees what's set.
+    if (d.ok) {
+      const set = (k, v) => { const el = $(`[data-cfg="${k}"]`); if (el && v) el.value = v; };
+      set("ASC_KEY_ID", d.asc_key_id);
+      set("ASC_P8_PATH", d.asc_p8_path);
+      set("APPLE_ID", d.apple_id);
+    }
+  } catch {
+    const box = $("#health-box");
+    if (box) { box.className = "wide banner err"; box.textContent = "Could not reach the server."; }
+  }
+}
+
+if ($("#health-box")) {
+  loadHealth();
+  $("#btn-health").onclick = loadHealth;
+
+  $("#btn-save-config").onclick = async () => {
+    const values = {};
+    $$("[data-cfg]").forEach((el) => { if (el.value.trim()) values[el.dataset.cfg] = el.value.trim(); });
+    const d = await post("/api/config", { values });
+    if (d.ok) {
+      banner(`✓ ${esc(d.message || "Configuration saved.")}`, "ok");
+      modal(d.warning ? "info" : "ok", "Configuration saved",
+        (d.warning ? `<p class="note">Saved, but: ${esc(d.warning)}</p>` : "<p>Credentials saved and validated.</p>") +
+        `<p class="note">Written to <code>${esc(d.written)}</code>.</p>`);
+      loadHealth();
+    } else {
+      banner(`Could not save configuration: ${esc(d.message || "")}`, "err");
+      modal("err", "Save failed", `<p>${esc(d.message || "unknown error")}</p>`);
+    }
+  };
+
+  $("#btn-save-session").onclick = async () => {
+    const cookie = $("#asc-cookie").value.trim();
+    if (!cookie) { banner("Paste a Cookie header first.", "err"); return; }
+    const d = await post("/api/session", { cookie });
+    if (d.ok) {
+      banner(`✓ ${esc(d.message)}`, "ok");
+      $("#asc-cookie").value = "";
+      loadHealth();
+    } else {
+      banner(`Could not save session: ${esc(d.message || "")}`, "err");
+      modal("err", "Session not saved", `<p>${esc(d.message || "unknown error")}</p>`);
+    }
+  };
+
+  $("#btn-import-console").onclick = () => {
+    let doc;
+    try { doc = JSON.parse($("#console-json").value); }
+    catch (e) { banner(`Console JSON did not parse: ${e.message}`, "err"); return; }
+    post("/api/import-console", { document: doc }).then((d) => {
+      if (!d.ok) {
+        showErrors(d.errors || [{ field: "", message: "not a valid console export" }]);
+        return;
+      }
+      $("#import-json").value = JSON.stringify(d.input, null, 2);
+      const s = loadIntoForm(d.input, "console export");
+      const mapped = (d.report || []).filter((r) => r.status === "mapped").length;
+      if (s) banner(`✓ Console export imported — ${mapped} field(s) mapped into the form.`, "ok");
+    });
+  };
+
+  $("#btn-update").onclick = async () => {
+    const btn = $("#btn-update");
+    btn.disabled = true; const t = btn.textContent; btn.textContent = "Updating…";
+    try {
+      const d = await post("/api/update", {});
+      if (d.ok) modal("ok", "Update", `<p>${esc(d.message)}</p>`);
+      else modal("err", "Update failed", `<p>${esc(d.message || "unknown error")}</p>`);
+    } finally { btn.disabled = false; btn.textContent = t; }
+  };
+}
+
+/* ---------- deployment history ---------- */
+
+async function loadHistory() {
+  const box = $("#history-list");
+  if (!box) return;
+  let runs = [];
+  try { runs = (await (await fetch("/api/runs")).json()).runs || []; }
+  catch { box.innerHTML = `<div class="muted">Could not reach the server.</div>`; return; }
+  if (!runs.length) { box.innerHTML = `<div class="muted">No runs yet.</div>`; return; }
+  box.innerHTML = runs.map((r) =>
+    `<button type="button" class="history-row" data-run="${esc(r.run_id)}">` +
+    `<code>${esc(r.bundle_id || "?")}</code> v${esc(r.version || "?")}` +
+    ` · <span class="muted">${esc(r.mode || "")}</span>` +
+    ` · <span class="muted">${esc(r.started_at || r.run_id)}</span></button>`
+  ).join("");
+  box.querySelectorAll(".history-row").forEach((b) =>
+    (b.onclick = () => watchRun(b.dataset.run)));
+}
+
+if ($("#history-list")) {
+  loadHistory();
+  const hb = $("#btn-history");
+  if (hb) hb.onclick = loadHistory;
+}
+
+const submitReviewBtn = $("#btn-submit-review");
+if (submitReviewBtn) {
+  submitReviewBtn.onclick = async () => {
+    if (!submittableRunId) return;
+    submitReviewBtn.disabled = true;
+    const t = submitReviewBtn.textContent; submitReviewBtn.textContent = "Submitting…";
+    try {
+      const d = await post(`/api/runs/${submittableRunId}/submit`, {});
+      if (d.ok) {
+        submitReviewBtn.classList.add("hidden");
+        submittableRunId = null;
+        banner(`✓ ${esc(d.message)}`, "ok");
+        modal("ok", "Submitted to App Review", dl([
+          ["Review submission id", esc(d.submission_id || "—")],
+          ["State", esc(d.state || "—")],
+        ]) + `<p class="note">Apple's review typically takes a few days to ~2-3 weeks.</p>`);
+      } else {
+        banner(`Submit failed: ${esc(d.message || "")}`, "err");
+        modal("err", "Submit failed", `<p>${esc(d.message || "unknown error")}</p>` +
+          `<p class="note">The deployed build is untouched — fix the cause and press Submit again.</p>`);
+      }
+    } finally {
+      submitReviewBtn.disabled = false; submitReviewBtn.textContent = t;
     }
   };
 }

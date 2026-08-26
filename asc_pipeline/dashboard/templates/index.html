@@ -3,72 +3,125 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ASC Deployment Dashboard</title>
+<title>Apps Deploment Dashboard</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Urbanist:wght@300;400;450;500;550;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/app.css?v={{ asset_v }}">
 </head>
 <body>
 <div class="app-layout">
 
 <!-- Mobile menu toggle -->
-<button class="mobile-toggle" id="mobile-toggle" type="button" aria-label="Toggle menu">
+<button class="mobile-toggle" id="mobile-toggle" type="button" aria-label="Menu">
   <svg viewBox="0 0 20 20"><line x1="3" y1="5" x2="17" y2="5"/><line x1="3" y1="10" x2="17" y2="10"/><line x1="3" y1="15" x2="17" y2="15"/></svg>
 </button>
 
-<!-- Sidebar -->
+<!-- ═══ Sidebar ═══ -->
 <aside class="sidebar" id="sidebar">
-  <div class="sidebar-brand">ASC</div>
+<div class="sidebar-inner">
+  <div class="sidebar-brand">
+    <div class="brand-mark"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3v10"/><path d="M6 7l4-4 4 4"/><path d="M4 17h12"/></svg></div>
+    <span class="brand-title">Dashboard</span>
+  </div>
+
   <nav class="sidebar-nav" id="sidebar-nav">
-    <button class="nav-item active" data-target="sec-app" title="App Identity">
-      <svg viewBox="0 0 20 20"><rect x="5" y="2" width="10" height="16" rx="2"/><line x1="8" y1="15" x2="12" y2="15"/></svg>
-    </button>
-    <button class="nav-item" data-target="sec-concept" title="Concept">
-      <svg viewBox="0 0 20 20"><path d="M12.5 3.5l4 4L7 17H3v-4z"/></svg>
-    </button>
-    <button class="nav-item" data-target="sec-legal" title="Legal">
-      <svg viewBox="0 0 20 20"><path d="M10 2L3 5.5v4.5c0 4.5 3 8.5 7 10 4-1.5 7-5.5 7-10V5.5z"/></svg>
-    </button>
-    <button class="nav-item" data-target="sec-urls" title="URLs">
-      <svg viewBox="0 0 20 20"><path d="M8.5 11.5l3-3"/><path d="M6 11l-1 1a2.8 2.8 0 004 4l1-1"/><path d="M14 9l1-1a2.8 2.8 0 00-4-4l-1 1"/></svg>
-    </button>
-    <button class="nav-item" data-target="sec-privacy" title="Privacy">
-      <svg viewBox="0 0 20 20"><rect x="4.5" y="9" width="11" height="8" rx="2"/><path d="M7 9V6.5a3 3 0 016 0V9"/></svg>
-    </button>
-    <button class="nav-item" data-target="sec-review" title="Review Contact">
-      <svg viewBox="0 0 20 20"><circle cx="10" cy="7" r="3"/><path d="M4 17c0-3.5 2.7-5.5 6-5.5s6 2 6 5.5"/></svg>
-    </button>
-    <button class="nav-item" data-target="sec-release" title="Release &amp; Price">
-      <svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="13" rx="2"/><line x1="3" y1="8" x2="17" y2="8"/><line x1="7" y1="2" x2="7" y2="5"/><line x1="13" y1="2" x2="13" y2="5"/></svg>
-    </button>
-    <button class="nav-item" data-target="sec-products" title="Products">
-      <svg viewBox="0 0 20 20"><path d="M2.5 10.5V4.5a2 2 0 012-2h5.5l8 8-5.5 5.5z"/><circle cx="7" cy="7" r="1.2"/></svg>
-    </button>
-    <button class="nav-item" data-target="sec-media" title="Screenshots">
-      <svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><circle cx="7" cy="8" r="1.5"/><path d="M2.5 14l4.5-4 3 3 2-2 5.5 5"/></svg>
-    </button>
-    <button class="nav-item" data-target="sec-deploy" title="Deploy Options">
-      <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.9 4.9l1.4 1.4M13.7 13.7l1.4 1.4M15.1 4.9l-1.4 1.4M6.3 13.7l-1.4 1.4"/></svg>
-    </button>
-    <button class="nav-item" data-target="sec-import" title="Import / Export">
-      <svg viewBox="0 0 20 20"><path d="M10 3v10"/><path d="M6 9l4 4 4-4"/><path d="M3 15v2h14v-2"/></svg>
-    </button>
+    <div class="nav-section">
+      <div class="nav-label">App Details</div>
+      <button class="nav-item active" data-target="sec-app" type="button">
+        <svg viewBox="0 0 20 20"><rect x="5" y="2" width="10" height="16" rx="2"/><line x1="8" y1="15" x2="12" y2="15"/></svg>
+        <span>Identity</span>
+      </button>
+      <button class="nav-item" data-target="sec-concept" type="button">
+        <svg viewBox="0 0 20 20"><path d="M12.5 3.5l4 4L7 17H3v-4z"/></svg>
+        <span>Description</span>
+      </button>
+      <button class="nav-item" data-target="sec-legal" type="button">
+        <svg viewBox="0 0 20 20"><path d="M10 2L3 5.5v4.5c0 4.5 3 8.5 7 10 4-1.5 7-5.5 7-10V5.5z"/></svg>
+        <span>Compliance</span>
+      </button>
+      <button class="nav-item" data-target="sec-urls" type="button">
+        <svg viewBox="0 0 20 20"><path d="M8.5 11.5l3-3"/><path d="M6 11l-1 1a2.8 2.8 0 004 4l1-1"/><path d="M14 9l1-1a2.8 2.8 0 00-4-4l-1 1"/></svg>
+        <span>App Links</span>
+      </button>
+      <button class="nav-item" data-target="sec-privacy" type="button">
+        <svg viewBox="0 0 20 20"><rect x="4.5" y="9" width="11" height="8" rx="2"/><path d="M7 9V6.5a3 3 0 016 0V9"/></svg>
+        <span>Privacy</span>
+      </button>
+      <button class="nav-item" data-target="sec-review" type="button">
+        <svg viewBox="0 0 20 20"><circle cx="10" cy="7" r="3"/><path d="M4 17c0-3.5 2.7-5.5 6-5.5s6 2 6 5.5"/></svg>
+        <span>Review Info</span>
+      </button>
+    </div>
+
+    <div class="nav-section">
+      <div class="nav-label">Configuration</div>
+      <button class="nav-item" data-target="sec-release" type="button">
+        <svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="13" rx="2"/><line x1="3" y1="8" x2="17" y2="8"/><line x1="7" y1="2" x2="7" y2="5"/><line x1="13" y1="2" x2="13" y2="5"/></svg>
+        <span>Release</span>
+      </button>
+      <button class="nav-item" data-target="sec-products" type="button">
+        <svg viewBox="0 0 20 20"><path d="M2.5 10.5V4.5a2 2 0 012-2h5.5l8 8-5.5 5.5z"/><circle cx="7" cy="7" r="1.2"/></svg>
+        <span>Products</span>
+      </button>
+      <button class="nav-item" data-target="sec-media" type="button">
+        <svg viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><circle cx="7" cy="8" r="1.5"/><path d="M2.5 14l4.5-4 3 3 2-2 5.5 5"/></svg>
+        <span>Screenshots</span>
+      </button>
+      <button class="nav-item" data-target="sec-deploy" type="button">
+        <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.9 4.9l1.4 1.4M13.7 13.7l1.4 1.4M15.1 4.9l-1.4 1.4M6.3 13.7l-1.4 1.4"/></svg>
+        <span>Settings</span>
+      </button>
+      <button class="nav-item" data-target="sec-import" type="button">
+        <svg viewBox="0 0 20 20"><path d="M10 3v10"/><path d="M6 9l4 4 4-4"/><path d="M3 15v2h14v-2"/></svg>
+        <span>Import</span>
+      </button>
+      <button class="nav-item" data-target="sec-ops" type="button">
+        <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.9 4.9l1.4 1.4M13.7 13.7l1.4 1.4M15.1 4.9l-1.4 1.4M6.3 13.7l-1.4 1.4"/></svg>
+        <span>Operations</span>
+      </button>
+      <button class="nav-item" data-target="sec-history" type="button">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="7.5"/><path d="M10 5.5V10l3 2"/></svg>
+        <span>History</span>
+      </button>
+    </div>
   </nav>
+
   <div class="sidebar-foot">
-    <button class="nav-item" id="theme-toggle" title="Toggle theme">
+    <button class="nav-item" id="theme-toggle" type="button">
       <span class="icon-sun"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="10" cy="10" r="3.5"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.9 4.9l1.4 1.4M13.7 13.7l1.4 1.4M15.1 4.9l-1.4 1.4M6.3 13.7l-1.4 1.4"/></svg></span>
       <span class="icon-moon"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17 11.5A7.5 7.5 0 018.5 3 7.5 7.5 0 1017 11.5z"/></svg></span>
+      <span>Appearance</span>
     </button>
   </div>
+</div>
 </aside>
 
-<!-- Main content -->
+<!-- ═══ Main ═══ -->
 <div class="app-main">
-<header class="page-header">
-  <h1>App Store Connect</h1>
-  <p class="sub">Deployment Dashboard — same validation gate as the pipeline. If it passes here, it runs there.</p>
+
+<!-- Top bar -->
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-left">
+      <h1>Apps Deployment Dashboard</h1>
+      <p class="sub">Validate, build, and push your app to App Review in one flow.</p>
+    </div>
+    <div class="topbar-right">
+      <div class="topbar-badge">
+        <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2"/></svg>
+        Live
+      </div>
+      <button class="theme-btn" id="theme-toggle-topbar" type="button" aria-label="Toggle theme">
+        <span class="icon-sun"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.5"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.9 4.9l1.4 1.4M13.7 13.7l1.4 1.4M15.1 4.9l-1.4 1.4M6.3 13.7l-1.4 1.4"/></svg></span>
+        <span class="icon-moon"><svg viewBox="0 0 20 20"><path d="M17 11.5A7.5 7.5 0 018.5 3 7.5 7.5 0 1017 11.5z"/></svg></span>
+      </button>
+    </div>
+  </div>
 </header>
+
+<!-- Page content -->
+<div class="page-content">
 
 <div id="global-errors" class="banner hidden"></div>
 <div id="result-banner" class="banner hidden"></div>
@@ -76,30 +129,30 @@
 <form id="f" novalidate>
 
 <details id="sec-app" open><summary>App Identity</summary><div class="grid">
-  <label>Bundle ID *<input data-field="app.bundle_id" data-re="^[A-Za-z0-9.\-]+$" placeholder="com.company.app"><span class="field-msg"></span></label>
-  <label>SKU <small>(blank = bundle id)</small><input data-field="app.sku"><span class="field-msg"></span></label>
-  <label>App name <small>(≤30 chars, needed for a NEW app)</small><input data-field="app.name" maxlength="30"><span class="field-msg"></span></label>
-  <label>Primary category *<input data-field="app.primary_category" list="categories" placeholder="UTILITIES"><span class="field-msg"></span></label>
+  <label>Bundle ID *<input data-field="app.bundle_id" data-re="^[A-Za-z0-9.\-]+$" placeholder="com.company.appname"><span class="field-msg"></span></label>
+  <label>SKU <small>(defaults to bundle ID if blank)</small><input data-field="app.sku"><span class="field-msg"></span></label>
+  <label>App Name <small>(required for new apps, max 30 characters)</small><input data-field="app.name" maxlength="30"><span class="field-msg"></span></label>
+  <label>Primary Category *<input data-field="app.primary_category" list="categories" placeholder="UTILITIES"><span class="field-msg"></span></label>
   <label>Version *<input data-field="app.version_string" data-re="^\d+(\.\d+){0,2}$" placeholder="1.0.0"><span class="field-msg"></span></label>
-  <label>Copyright *<input data-field="app.copyright" placeholder="2026 Beetonz Infotech"><span class="field-msg"></span></label>
-  <label>Primary locale *<input data-field="app.primary_locale" data-re="^[a-z]{2}(-[A-Z]{2})?$" value="en-US" list="locales"><span class="field-msg"></span></label>
+  <label>Copyright *<input data-field="app.copyright" placeholder="2026 Your Company"><span class="field-msg"></span></label>
+  <label>Primary Locale *<input data-field="app.primary_locale" data-re="^[a-z]{2}(-[A-Z]{2})?$" value="en-US" list="locales"><span class="field-msg"></span></label>
   <label>Platform<select data-field="app.platform">
     <option>IOS</option><option>MAC_OS</option><option>TV_OS</option><option>VISION_OS</option>
   </select><span class="field-msg"></span></label>
-  <label>User access<select data-field="app.user_access">
+  <label>User Access<select data-field="app.user_access">
     <option value="">— unset —</option><option>FULL</option><option>LIMITED</option>
   </select><span class="field-msg"></span></label>
 </div></details>
 
-<details id="sec-concept" open><summary>Concept</summary><div class="grid">
-  <label class="wide">Pitch *<textarea data-field="concept.pitch" rows="3" placeholder="What the app is, in plain words"></textarea><span class="field-msg"></span></label>
-  <label>Audience<input data-field="concept.audience"><span class="field-msg"></span></label>
+<details id="sec-concept" open><summary>App Description &amp; Features</summary><div class="grid">
+  <label class="wide">Pitch *<textarea data-field="concept.pitch" rows="3" placeholder="Describe what the app does and who it's for"></textarea><span class="field-msg"></span></label>
+  <label>Audience<input data-field="concept.audience" placeholder="Who is this app built for?"><span class="field-msg"></span></label>
   <label>Tone<input data-field="concept.tone" value="clear, friendly"><span class="field-msg"></span></label>
-  <div class="wide" data-field="concept.features"><div class="list-head">Features <button type="button" class="add" data-list="features">+ add</button></div><div id="list-features" class="rows"></div><span class="field-msg"></span></div>
-  <div class="wide" data-field="concept.changelog"><div class="list-head">Changelog <small>(empty = first release)</small> <button type="button" class="add" data-list="changelog">+ add</button></div><div id="list-changelog" class="rows"></div><span class="field-msg"></span></div>
+  <div class="wide" data-field="concept.features"><div class="list-head">Features <button type="button" class="add" data-list="features">+ Add Feature</button></div><div id="list-features" class="rows"></div><span class="field-msg"></span></div>
+  <div class="wide" data-field="concept.changelog"><div class="list-head">Changelog <small>(leave empty for a first release)</small> <button type="button" class="add" data-list="changelog">+ Add Entry</button></div><div id="list-changelog" class="rows"></div><span class="field-msg"></span></div>
 </div></details>
 
-<details id="sec-legal" open><summary>Legal Declarations</summary><div class="grid">
+<details id="sec-legal" open><summary>Compliance &amp; Legal</summary><div class="grid">
   <div data-field="legal.uses_non_exempt_encryption"><span class="q">Uses non-exempt encryption? *</span>
     <label class="radio"><input type="radio" name="legal.uses_non_exempt_encryption" value="true"> Yes</label>
     <label class="radio"><input type="radio" name="legal.uses_non_exempt_encryption" value="false"> No</label>
@@ -113,73 +166,73 @@
     <span class="field-msg"></span></div>
 </div></details>
 
-<details id="sec-urls" open><summary>URLs</summary><div class="grid">
-  <label>Marketing URL<input data-field="urls.marketing_url" data-re="^(https?://.+)?$"><span class="field-msg"></span></label>
-  <label>Support URL<input data-field="urls.support_url" data-re="^(https?://.+)?$"><span class="field-msg"></span></label>
-  <label>Privacy policy URL<input data-field="urls.privacy_policy_url" data-re="^(https?://.+)?$"><span class="field-msg"></span></label>
-  <label>Privacy choices URL<input data-field="urls.privacy_choices_url" data-re="^(https?://.+)?$"><span class="field-msg"></span></label>
+<details id="sec-urls" open><summary>App Links</summary><div class="grid">
+  <label>Marketing URL<input data-field="urls.marketing_url" data-re="^(https?://.+)?$" placeholder="https://yourapp.com"><span class="field-msg"></span></label>
+  <label>Support URL<input data-field="urls.support_url" data-re="^(https?://.+)?$" placeholder="https://yourapp.com/support"><span class="field-msg"></span></label>
+  <label>Privacy Policy URL<input data-field="urls.privacy_policy_url" data-re="^(https?://.+)?$" placeholder="https://yourapp.com/privacy"><span class="field-msg"></span></label>
+  <label>Privacy Choices URL<input data-field="urls.privacy_choices_url" data-re="^(https?://.+)?$" placeholder="https://yourapp.com/privacy-choices"><span class="field-msg"></span></label>
 </div></details>
 
-<details id="sec-privacy"><summary>App Privacy</summary><div class="grid">
-  <label class="radio wide"><input type="checkbox" data-field="privacy.collects_data"> App itself collects data beyond the ad SDK</label>
-  <div class="wide" data-field="privacy.collected"><div class="list-head">Collected data <button type="button" class="add" data-list="collected">+ add</button></div><div id="list-collected" class="rows"></div><span class="field-msg"></span></div>
+<details id="sec-privacy"><summary>Privacy Declarations</summary><div class="grid">
+  <label class="radio wide"><input type="checkbox" data-field="privacy.collects_data"> This app collects user data beyond the advertising SDK</label>
+  <div class="wide" data-field="privacy.collected"><div class="list-head">Collected data <button type="button" class="add" data-list="collected">+ Add Data Type</button></div><div id="list-collected" class="rows"></div><span class="field-msg"></span></div>
 </div></details>
 
-<details id="sec-review"><summary>App Review Contact</summary><div class="grid">
-  <label>First name<input data-field="review.contact_first_name"><span class="field-msg"></span></label>
-  <label>Last name<input data-field="review.contact_last_name"><span class="field-msg"></span></label>
-  <label>Email<input data-field="review.contact_email" data-re="^([^@\s]+@[^@\s]+\.[^@\s]+)?$"><span class="field-msg"></span></label>
-  <label>Phone <small>(+countrycode…; blank = APPLE_REVIEW_CONTACT_PHONE from .env)</small><input data-field="review.contact_phone" data-re="^(\+[0-9 \-]{6,})?$"><span class="field-msg"></span></label>
-  <label class="radio wide"><input type="checkbox" id="demo-required" data-field="review.demo_account_required"> Demo account required</label>
+<details id="sec-review"><summary>Review Information</summary><div class="grid">
+  <label>First Name<input data-field="review.contact_first_name"><span class="field-msg"></span></label>
+  <label>Last Name<input data-field="review.contact_last_name"><span class="field-msg"></span></label>
+  <label>Contact Email<input data-field="review.contact_email" data-re="^([^@\s]+@[^@\s]+\.[^@\s]+)?$"><span class="field-msg"></span></label>
+  <label>Phone <small>(international format, e.g. +1 555 1234)</small><input data-field="review.contact_phone" data-re="^(\+[0-9 \-]{6,})?$"><span class="field-msg"></span></label>
+  <label class="radio wide"><input type="checkbox" id="demo-required" data-field="review.demo_account_required"> Demo account required for review</label>
   <div id="demo-fields" class="grid wide hidden">
     <label>Demo account name<input data-field="review.demo_account_name"><span class="field-msg"></span></label>
     <label>Demo account password<input data-field="review.demo_account_password"><span class="field-msg"></span></label>
   </div>
 </div></details>
 
-<details id="sec-release"><summary>Release, Availability &amp; Price</summary><div class="grid">
-  <label>Release type<select data-field="release.release_type" id="release-type">
+<details id="sec-release"><summary>Release Strategy</summary><div class="grid">
+  <label>Release Type<select data-field="release.release_type" id="release-type">
     <option>MANUAL</option><option>AFTER_APPROVAL</option><option>SCHEDULED</option>
   </select><span class="field-msg"></span></label>
-  <label id="sched-date" class="hidden">Scheduled date<input data-field="release.scheduled_release_date" data-re="^(\d{4}-\d{2}-\d{2})?$" placeholder="YYYY-MM-DD"><span class="field-msg"></span></label>
-  <label class="radio"><input type="checkbox" data-field="availability.all_territories" id="all-terr"> All territories</label>
-  <label>Territories <small>(alpha-3, comma-separated)</small><input id="territories" data-field="availability.territories" data-re="^([A-Z]{3}(\s*,\s*[A-Z]{3})*)?$" placeholder="USA, GBR, IND"><span class="field-msg"></span></label>
-  <label class="radio"><input type="checkbox" id="price-on"> Set app price</label>
+  <label id="sched-date" class="hidden">Scheduled Release Date<input data-field="release.scheduled_release_date" data-re="^(\d{4}-\d{2}-\d{2})?$" placeholder="YYYY-MM-DD"><span class="field-msg"></span></label>
+  <label class="radio"><input type="checkbox" data-field="availability.all_territories" id="all-terr"> Available in all territories</label>
+  <label>Specific Territories <small>(ISO alpha-3 codes, comma-separated)</small><input id="territories" data-field="availability.territories" data-re="^([A-Z]{3}(\s*,\s*[A-Z]{3})*)?$" placeholder="USA, GBR, IND"><span class="field-msg"></span></label>
+  <label class="radio"><input type="checkbox" id="price-on"> Configure pricing</label>
   <div id="price-fields" class="grid wide hidden" data-field="price">
-    <label>Base territory<input data-field="price.base_territory" data-re="^[A-Z]{3}$" value="USA"><span class="field-msg"></span></label>
-    <label>Amount <small>(exact tier, "0.00" = free)</small><input data-field="price.amount" data-re="^\d+\.\d{2}$" placeholder="0.00"><span class="field-msg"></span></label>
+    <label>Base Territory<input data-field="price.base_territory" data-re="^[A-Z]{3}$" value="USA"><span class="field-msg"></span></label>
+    <label>Amount <small>(use 0.00 for free tier)</small><input data-field="price.amount" data-re="^\d+\.\d{2}$" placeholder="0.00"><span class="field-msg"></span></label>
     <label>Currency<input data-field="price.currency" data-re="^[A-Z]{3}$" value="USD"><span class="field-msg"></span></label>
   </div>
 </div></details>
 
-<details id="sec-products"><summary>Monetization &amp; Products</summary><div class="grid">
-  <label>Subscription plans <small>(labels, comma-sep: Weekly, Yearly)</small><input id="sub-plans" data-field="monetization.subscription_plans"><span class="field-msg"></span></label>
-  <label>One-time purchases <small>(labels, comma-sep)</small><input id="otp" data-field="monetization.one_time_purchases"><span class="field-msg"></span></label>
-  <label>Terms URL <small>(required with subscriptions)</small><input data-field="monetization.terms_url" data-re="^(https?://.+)?$"><span class="field-msg"></span></label>
-  <label>Privacy URL <small>(required with subscriptions)</small><input data-field="monetization.privacy_url" data-re="^(https?://.+)?$"><span class="field-msg"></span></label>
-  <label>Products base territory<input data-field="products.base_territory" data-re="^[A-Z]{3}$" value="USA"><span class="field-msg"></span></label>
-  <label>Subscription group <small>(required if subscriptions below)</small><input data-field="products.subscription_group"><span class="field-msg"></span></label>
-  <div class="wide" data-field="products.in_app_purchases"><div class="list-head">In-app purchases <button type="button" class="add" data-list="iaps">+ add</button></div><div id="list-iaps" class="rows"></div><span class="field-msg"></span></div>
-  <div class="wide" data-field="products.subscriptions"><div class="list-head">Subscriptions <button type="button" class="add" data-list="subs">+ add</button></div><div id="list-subs" class="rows"></div><span class="field-msg"></span></div>
+<details id="sec-products"><summary>In-App Purchases &amp; Subscriptions</summary><div class="grid">
+  <label>Subscription Plans <small>(comma-separated plan names)</small><input id="sub-plans" data-field="monetization.subscription_plans"><span class="field-msg"></span></label>
+  <label>One-Time Purchases <small>(comma-separated product names)</small><input id="otp" data-field="monetization.one_time_purchases"><span class="field-msg"></span></label>
+  <label>Terms URL<input data-field="monetization.terms_url" data-re="^(https?://.+)?$"><span class="field-msg"></span></label>
+  <label>Privacy URL<input data-field="monetization.privacy_url" data-re="^(https?://.+)?$"><span class="field-msg"></span></label>
+  <label>Base Territory<input data-field="products.base_territory" data-re="^[A-Z]{3}$" value="USA"><span class="field-msg"></span></label>
+  <label>Subscription Group<input data-field="products.subscription_group"><span class="field-msg"></span></label>
+  <div class="wide" data-field="products.in_app_purchases"><div class="list-head">In-App Purchases <button type="button" class="add" data-list="iaps">+ Add Purchase</button></div><div id="list-iaps" class="rows"></div><span class="field-msg"></span></div>
+  <div class="wide" data-field="products.subscriptions"><div class="list-head">Subscriptions <button type="button" class="add" data-list="subs">+ Add Subscription</button></div><div id="list-subs" class="rows"></div><span class="field-msg"></span></div>
 </div></details>
 
-<details id="sec-media"><summary>Screenshots</summary><div class="grid">
-  <div class="wide" data-field="media.screenshots"><div class="list-head">Screenshot sets <button type="button" class="add" data-list="screens">+ add</button></div><div id="list-screens" class="rows"></div><span class="field-msg"></span></div>
+<details id="sec-media"><summary>Media Assets</summary><div class="grid">
+  <div class="wide" data-field="media.screenshots"><div class="list-head">Screenshot Sets <button type="button" class="add" data-list="screens">+ Add Set</button></div><div id="list-screens" class="rows"></div><span class="field-msg"></span></div>
 </div></details>
 
-<details id="sec-deploy"><summary>Deploy Options</summary><div class="grid">
-  <label class="radio"><input type="checkbox" data-field="deploy.manual_submit" checked> Manual submit gate (stop before review submission)</label>
-  <label class="radio"><input type="checkbox" data-field="deploy.skip_session"> Skip Iris App Privacy phase</label>
+<details id="sec-deploy"><summary>Deployment Settings</summary><div class="grid">
+  <label class="radio"><input type="checkbox" data-field="deploy.manual_submit" checked> Require manual confirmation before submitting for review</label>
+  <label class="radio"><input type="checkbox" data-field="deploy.skip_session"> Skip the App Privacy session step</label>
 </div></details>
 
-<details id="sec-import" open><summary>Import / Export JSON</summary><div class="grid">
-  <label class="wide">Load a bundled example
-    <select id="example-pick"><option value="">— pick an example from examples/ —</option></select>
+<details id="sec-import" open><summary>Data Import</summary><div class="grid">
+  <label class="wide">Load from Examples
+    <select id="example-pick"><option value="">— Select a template —</option></select>
     <span class="field-msg"></span></label>
-  <label class="wide">…or paste an existing input.json<textarea id="import-json" rows="6" spellcheck="false"></textarea></label>
+  <label class="wide">Or paste your input.json<textarea id="import-json" rows="6" spellcheck="false" placeholder='{"app": {"bundle_id": "com.example.app", ...}}'></textarea></label>
   <div class="wide btnrow">
-    <button type="button" id="btn-import">Load into form</button>
-    <button type="button" id="btn-export">Show current JSON</button>
+    <button type="button" id="btn-import">Load into Form</button>
+    <button type="button" id="btn-export">Export as JSON</button>
   </div>
   <pre id="export-json" class="wide hidden"></pre>
 </div></details>
@@ -188,17 +241,24 @@
 
 <div class="actions">
   <select id="mode">
-    <option value="full" selected>Full: validate → deploy → submit to App Review</option>
-    <option value="deploy">Deploy only (stop at manual submit gate)</option>
-    <option value="dry-run">Dry run (no Apple contact)</option>
+    <option value="full" selected>Full Deploy — validate, push, and submit for review</option>
+    <option value="deploy">Deploy Only — push metadata, stop before submission</option>
+    <option value="dry-run">Dry Run — generate content locally, no Apple contact</option>
   </select>
   <button id="btn-validate" type="button">Validate</button>
-  <button id="btn-deploy" type="button" class="primary">Validate &amp; Deploy</button>
+  <button id="btn-deploy" type="button" class="primary">Deploy Now</button>
 </div>
+
+<details id="sec-history" open><summary>Deployment history</summary><div class="grid">
+  <p class="wide note">Every run this dashboard launched, newest first. Open one to see its status and log, and to submit a build that deployed but stopped at the manual gate.</p>
+  <div class="wide btnrow"><button type="button" id="btn-history">Refresh history</button></div>
+  <div id="history-list" class="wide"></div>
+</div></details>
 
 <section id="run-panel" class="hidden">
   <div class="run-header">
-    <h2>Deployment Run</h2>
+    <h2>Live Deployment</h2>
+    <button id="btn-submit-review" class="primary hidden" type="button">Submit to App Review</button>
     <button id="btn-stop" class="btn-stop hidden" type="button">
       <svg viewBox="0 0 14 14"><rect x="1" y="1" width="12" height="12" rx="2"/></svg>
       Stop
@@ -211,6 +271,33 @@
   <div id="run-listing" class="hidden"></div>
   <pre id="run-log"></pre>
 </section>
+
+<details id="sec-ops" open class="ops"><summary>Operations &amp; Configuration</summary><div class="grid">
+  <div id="health-box" class="wide muted">Loading status…</div>
+  <div class="wide btnrow">
+    <button type="button" id="btn-health">Refresh status</button>
+    <button type="button" id="btn-update">Update tool</button>
+  </div>
+
+  <h3 class="wide">Credentials</h3>
+  <label>ASC Key ID<input data-cfg="ASC_KEY_ID" autocomplete="off"></label>
+  <label>ASC Issuer ID<input data-cfg="ASC_ISSUER_ID" autocomplete="off" placeholder="kept secret"></label>
+  <label class="wide">Path to AuthKey .p8<input data-cfg="ASC_P8_PATH" autocomplete="off" placeholder="/…/AuthKey_XXXXXXXX.p8"></label>
+  <label class="wide">NVIDIA API key(s), comma-separated<input data-cfg="NVIDIA_API_KEYS" autocomplete="off" placeholder="key1, key2"></label>
+  <label class="wide">Apple ID — optional, only for session capture<input data-cfg="APPLE_ID" autocomplete="off" placeholder="you@example.com"></label>
+  <div class="wide btnrow"><button type="button" id="btn-save-config" class="primary">Save configuration</button></div>
+
+  <h3 class="wide">App Store Connect session</h3>
+  <p class="wide note">Creating a brand-new app needs a signed-in ASC web session. Open DevTools → Network on a browser signed in to appstoreconnect.apple.com, copy the <code>Cookie</code> request header, and paste it here.</p>
+  <label class="wide">Cookie header<textarea id="asc-cookie" rows="3" spellcheck="false" placeholder="myacinfo=…; itctx=…; …"></textarea></label>
+  <div class="wide btnrow"><button type="button" id="btn-save-session">Save session</button></div>
+
+  <h3 class="wide">Import a console export</h3>
+  <label class="wide">Paste an App Store Connect console export JSON<textarea id="console-json" rows="4" spellcheck="false" placeholder='{"app_level_info": {"Bundle ID": "com.example.app", ...}}'></textarea></label>
+  <div class="wide btnrow"><button type="button" id="btn-import-console">Import &amp; load into form</button></div>
+</div></details>
+
+</div><!-- .page-content -->
 </div><!-- .app-main -->
 </div><!-- .app-layout -->
 

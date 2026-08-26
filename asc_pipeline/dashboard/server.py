@@ -15,6 +15,9 @@ Run from the repo root:
 from __future__ import annotations
 
 import json
+import os
+import re
+import signal
 import subprocess
 import sys
 import time
@@ -29,12 +32,30 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ValidationError
 
 from ..config import load_config
-from ..halt import InputBlocked
+from ..console_importer import import_console_document
+from ..execution.auth.session import SessionAuth, write_session_from_cookie_header
+from ..execution.jobs import JobStore
+from ..halt import ConsoleImportError, InputBlocked
 from ..input_validator import validate_input
-from ..orchestrator import assess_progress, build_asc_client
+from ..orchestrator import (
+    PipelineHalt,
+    assess_progress,
+    build_asc_client,
+    session_freshness,
+    session_state_path,
+    submit_stage,
+)
 from ..raw_input import PipelineInput
 
 PKG_DIR = Path(__file__).resolve().parent
+# Directory that CONTAINS the asc_pipeline package the server is running from.
+# The child is spawned with cwd=CWD (the config home, ~/.asc-pipeline), which has
+# no asc_pipeline/ on it, so a bare `python -m asc_pipeline` would resolve to
+# whatever copy is installed in site-packages — which can be an OLDER build than
+# the server itself. Pinning this on the child's PYTHONPATH guarantees the run
+# subprocess executes the SAME code as the dashboard, so a flag the server passes
+# (e.g. --submit) is never rejected by a stale installed copy.
+PKG_ROOT = str(PKG_DIR.parent.parent)
 CWD = Path.cwd()
 RUNS_DIR = CWD / "runs"
 RUNS_DIR.mkdir(exist_ok=True)
@@ -48,10 +69,65 @@ templates = Jinja2Templates(directory=PKG_DIR / "templates")
 RUNS: dict[str, dict] = {}
 
 MODE_FLAGS = {
-    "deploy": [],                 # full deploy, stop at the manual submit gate
+    "deploy": [],                 # deploy, stop at the manual submit gate
     "dry-run": ["--dry-run"],     # manufacture + shape only, no Apple contact
-    "full": ["--full"],           # deploy + auto-submit to App Review
+    "full": ["--submit"],         # deploy + auto-submit to App Review
 }
+
+ENV_PATH = CWD / ".env"                       # the running config the pipeline loads
+ENV_EXAMPLE = PKG_DIR.parent / ".env.example" # bundled template, same one `setup` uses
+
+# The four credentials `asc-pipeline setup` collects, plus the optional Apple ID
+# used only for session capture. Same keys, so the dashboard writes the identical
+# .env the CLI setup would.
+CONFIG_FIELDS = [
+    ("ASC_KEY_ID", "ASC Key ID", False),
+    ("ASC_ISSUER_ID", "ASC Issuer ID", True),
+    ("ASC_P8_PATH", "Absolute path to your AuthKey .p8 file", False),
+    ("NVIDIA_API_KEYS", "NVIDIA NIM API key(s), comma-separated", True),
+    ("APPLE_ID", "Apple ID email (optional — only for session capture)", False),
+]
+
+
+def _is_local(request: Request) -> bool:
+    """Credential-writing and self-update are refused from anything but the host
+    running the dashboard. The server binds 0.0.0.0 with no auth, so writing keys
+    or running pip over the network must never be possible; deploy operations stay
+    reachable remotely, these two do not."""
+    host = request.client.host if request.client else ""
+    return host in {"127.0.0.1", "::1", "localhost"}
+
+
+def _freshness(cfg) -> tuple[bool, str | None]:
+    try:
+        return session_freshness(SessionAuth(cfg.apple_id, session_state_path(cfg)))
+    except Exception as e:                    # never let a session probe 500 the page
+        return False, str(e)
+
+
+def _write_env(values: dict[str, str]) -> None:
+    """Write ~/.asc-pipeline/.env from the bundled template, substituting the
+    provided keys — the exact logic of `asc-pipeline setup`, so both entry points
+    produce the same file. Any provided key the template lacks is appended, so a
+    value can never be silently dropped."""
+    home = CWD
+    if ENV_EXAMPLE.is_file():
+        content = ENV_EXAMPLE.read_text()
+        for key, val in values.items():
+            content, n = re.subn(rf"^{re.escape(key)}=.*$", f"{key}={val}",
+                                 content, flags=re.MULTILINE)
+            if n == 0:
+                content += f"\n{key}={val}\n"
+        content = re.sub(r"^JOB_DB_PATH=.*$", f"JOB_DB_PATH={home / 'asc_jobs.db'}",
+                         content, flags=re.MULTILINE)
+        content = re.sub(r"^ASO_CACHE_DIR=.*$",
+                         f"ASO_CACHE_DIR={home / 'output' / 'aso' / 'cache'}",
+                         content, flags=re.MULTILINE)
+    else:
+        content = "\n".join(f"{k}={v}" for k, v in values.items()) + "\n"
+        content += f"JOB_DB_PATH={home / 'asc_jobs.db'}\n"
+        content += f"ASO_CACHE_DIR={home / 'output' / 'aso' / 'cache'}\n"
+    ENV_PATH.write_text(content)
 
 
 def field_errors(raw: dict) -> list[dict]:
@@ -196,9 +272,19 @@ async def api_submit(body: SubmitBody):
 
     cmd = [sys.executable, "-m", "asc_pipeline", "run",
            "--input", str(input_path)] + MODE_FLAGS[body.mode]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = PKG_ROOT + (os.pathsep + env["PYTHONPATH"]
+                                    if env.get("PYTHONPATH") else "")
+    # A dashboard run is headless and detached (stdin closed). Forbid the child's
+    # server-side session capture: with it on, a deploy that needs an ASC web
+    # session would open a Chrome window ON THE SERVER (invisible to the operator)
+    # or block on an interactive cookie prompt that can never be answered. With it
+    # off, the child uses the session the operator saved via /api/session, or halts
+    # with a clear "no usable session" message. Deterministic, never blocking.
+    env["APPLE_SESSION_CAPTURE"] = "0"
     log_f = open(log_path, "w")
-    proc = subprocess.Popen(cmd, cwd=str(CWD), stdout=log_f, stderr=subprocess.STDOUT,
-                            stdin=subprocess.DEVNULL)
+    proc = subprocess.Popen(cmd, cwd=str(CWD), env=env, stdout=log_f,
+                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     meta = {"run_id": run_id, "pid": proc.pid, "mode": body.mode,
             "bundle_id": pi.app.bundle_id, "version": pi.app.version_string,
             "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -248,18 +334,220 @@ async def api_run_status(run_id: str):
 @app.post("/api/runs/{run_id}/stop")
 async def api_stop_run(run_id: str):
     run = RUNS.get(run_id)
-    if run is None:
+    if run is not None:
+        proc = run.get("proc")
+        if proc is None or proc.poll() is not None:
+            return {"ok": True, "message": "already finished", "stopped": False}
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        return {"ok": True, "message": "deployment stopped", "stopped": True}
+
+    # Server restarted since launch: the Popen handle is gone, but the pid we
+    # persisted in the run's meta may still be running. Signal it directly so a
+    # run started before the restart is still stoppable from the dashboard.
+    meta_path = RUNS_DIR / f"{run_id}-meta.json"
+    if not meta_path.is_file():
         return JSONResponse({"ok": False, "message": "unknown or expired run"},
                             status_code=404)
-    proc = run.get("proc")
-    if proc is None or proc.poll() is not None:
+    pid = json.loads(meta_path.read_text()).get("pid")
+    if not _pid_alive(pid):
         return {"ok": True, "message": "already finished", "stopped": False}
-    proc.terminate()
     try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-    return {"ok": True, "message": "deployment stopped", "stopped": True}
+        # ponytail: signals by pid; a recycled pid in the restart window is
+        # theoretically possible. Acceptable — same trust _pid_alive already places.
+        os.kill(pid, signal.SIGTERM)
+    except OSError as e:
+        return JSONResponse({"ok": False, "message": f"could not stop pid {pid}: {e}"},
+                            status_code=500)
+    return {"ok": True, "message": "deployment stopped (by pid)", "stopped": True}
+
+
+# ---------------------------------------------------------------------------
+# operations that used to require the CLI or the server's desktop, now here so
+# the dashboard is the sole control surface: config/health, Apple session,
+# submit-a-deployed-job, console import, self-update.
+# ---------------------------------------------------------------------------
+
+@app.get("/api/config")
+async def api_config():
+    """Read-only health: is the tool configured, are the ASC credentials usable,
+    is the Apple web-session fresh, is ASO on. Safe to expose — no secret values,
+    only presence/validity."""
+    out = {"configured": ENV_PATH.is_file(), "env_path": str(ENV_PATH),
+           "fields": [{"key": k, "label": lbl, "secret": sec}
+                      for k, lbl, sec in CONFIG_FIELDS]}
+    try:
+        cfg = load_config(ENV_PATH)
+    except Exception as e:
+        out.update({"ok": False, "message": str(e)})
+        return out
+    fresh, reason = _freshness(cfg)
+    out.update({
+        "ok": True,
+        "asc_key_id": cfg.asc_key_id,
+        "asc_p8_path": cfg.asc_p8_path,
+        "asc_p8_exists": Path(cfg.asc_p8_path).is_file(),
+        "apple_id": cfg.apple_id or "",
+        "nvidia_key_count": len(cfg.nvidia_keys_plain()),
+        "aso_enabled": cfg.aso_enabled,
+        "session_fresh": fresh,
+        "session_reason": reason,
+    })
+    return out
+
+
+class ConfigBody(BaseModel):
+    values: dict
+
+
+@app.post("/api/config")
+async def api_write_config(body: ConfigBody, request: Request):
+    if not _is_local(request):
+        return JSONResponse({"ok": False, "message":
+            "Credentials can only be set from the machine running the dashboard "
+            "(localhost), never over the network."}, status_code=403)
+    vals = {k: str(v).strip() for k, v in body.values.items()
+            if k in {f[0] for f in CONFIG_FIELDS} and str(v).strip()}
+    required = ["ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_P8_PATH", "NVIDIA_API_KEYS"]
+    missing = [k for k in required if not vals.get(k)]
+    if missing:
+        return JSONResponse({"ok": False, "message": f"missing required: {', '.join(missing)}"},
+                            status_code=422)
+    _write_env(vals)
+    try:
+        load_config(ENV_PATH).validate_runtime()   # e.g. the .p8 must exist
+    except Exception as e:
+        return {"ok": True, "written": str(ENV_PATH), "warning": str(e)}
+    return {"ok": True, "written": str(ENV_PATH),
+            "message": "Configuration saved. Credentials validated."}
+
+
+class SessionBody(BaseModel):
+    cookie: str
+
+
+@app.post("/api/session")
+async def api_session(body: SessionBody):
+    """Save an App Store Connect web session from a pasted Cookie header — the
+    dashboard equivalent of the CLI's interactive cookie paste, so creating a
+    brand-new app no longer needs a terminal on the server host."""
+    header = body.cookie.strip()
+    if not header:
+        return JSONResponse({"ok": False, "message": "empty Cookie header"}, status_code=422)
+    try:
+        cfg = load_config(ENV_PATH)
+    except Exception as e:
+        return JSONResponse({"ok": False, "message": f"not configured: {e}"}, status_code=502)
+    path = Path(session_state_path(cfg))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        n = write_session_from_cookie_header(header, path)
+    except Exception as e:
+        return JSONResponse({"ok": False, "message":
+            f"could not read that Cookie header: {e}"}, status_code=422)
+    fresh, reason = _freshness(cfg)
+    return {"ok": True, "cookies": n, "session_fresh": fresh, "session_reason": reason,
+            "message": f"Session saved ({n} cookies)."}
+
+
+_JOB_RE = re.compile(r"deploy ok: job=(\S+)")
+
+
+@app.post("/api/runs/{run_id}/submit")
+async def api_submit_run(run_id: str):
+    """Create the App Review submission for a run that deployed but stopped at the
+    manual gate — the real 'submit', instead of re-running Full (which would
+    re-manufacture and re-deploy). The job id is read from the run's own log."""
+    meta_path = RUNS_DIR / f"{run_id}-meta.json"
+    run = RUNS.get(run_id)
+    if run is None and not meta_path.is_file():
+        return JSONResponse({"ok": False, "message": "unknown run"}, status_code=404)
+    meta = {k: v for k, v in (run or json.loads(meta_path.read_text())).items() if k != "proc"}
+    log_path = Path(meta["log"])
+    log_text = log_path.read_text(errors="replace") if log_path.is_file() else ""
+    if "review submission created:" in log_text:
+        return {"ok": True, "already": True,
+                "message": "This run was already submitted to App Review."}
+    m = _JOB_RE.search(log_text)
+    if not m:
+        return JSONResponse({"ok": False, "message":
+            "This run has no deployed job to submit — the deploy must finish first "
+            "(no 'deploy ok: job=…' in its log)."}, status_code=409)
+    job_id = m.group(1)
+    try:
+        cfg = load_config(ENV_PATH)
+        cfg.validate_runtime()
+    except Exception as e:
+        return JSONResponse({"ok": False, "stage": "asc-config",
+            "message": f"ASC credentials not usable: {e}"}, status_code=502)
+    job = JobStore(cfg.job_db_path).get(job_id)
+    if job is None:
+        return JSONResponse({"ok": False, "message":
+            f"job {job_id} not found in the job store"}, status_code=404)
+    asc = build_asc_client(cfg)
+    try:
+        submission_id, state = await submit_stage(
+            asc, job, wait=True,
+            interval=cfg.poll_interval_seconds, timeout=cfg.poll_timeout_seconds)
+    except PipelineHalt as e:
+        return JSONResponse({"ok": False, "stage": "submit", "message": str(e)},
+                            status_code=502)
+    except Exception as e:
+        return JSONResponse({"ok": False, "stage": "submit", "message": str(e)},
+                            status_code=502)
+    finally:
+        await asc.aclose()
+    return {"ok": True, "submission_id": submission_id, "state": state, "job_id": job_id,
+            "message": "Submitted to App Review."}
+
+
+class ConsoleBody(BaseModel):
+    document: dict
+
+
+@app.post("/api/import-console")
+async def api_import_console(body: ConsoleBody):
+    """Convert an App Store Connect console export into a pipeline input the form
+    can load — the CLI's import-console, exposed so console exports have a way in."""
+    try:
+        pi, report = import_console_document(body.document)
+    except InputBlocked as e:
+        return JSONResponse({"ok": False,
+            "errors": [{"field": f.field, "message": f.message} for f in e.findings]},
+            status_code=422)
+    except ConsoleImportError as e:
+        return JSONResponse({"ok": False,
+            "errors": [{"field": "", "message": p} for p in e.problems]}, status_code=422)
+    except Exception as e:
+        return JSONResponse({"ok": False,
+            "errors": [{"field": "", "message": f"not a valid console export: {e}"}]},
+            status_code=422)
+    return {"ok": True, "input": pi.model_dump(),
+            "report": [{"section": c.section, "field": c.field,
+                        "status": c.status, "detail": c.detail} for c in report]}
+
+
+@app.post("/api/update")
+async def api_update(request: Request):
+    if not _is_local(request):
+        return JSONResponse({"ok": False, "message":
+            "Update can only be triggered from the machine running the dashboard."},
+            status_code=403)
+    from ..__main__ import _REPO
+    from .. import __version__
+    result = subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", _REPO],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        return JSONResponse({"ok": False, "message": result.stderr.strip()[-2000:]},
+                            status_code=500)
+    from importlib.metadata import version as pkg_version
+    new = pkg_version("asc-pipeline")
+    return {"ok": True, "was": __version__, "now": new,
+            "message": (f"Already on the latest ({new})." if new == __version__
+                        else f"Updated {__version__} → {new}. Restart the dashboard to run it.")}
 
 
 def manufactured_listing(meta: dict) -> dict | None:
@@ -295,7 +583,6 @@ def _pid_alive(pid) -> bool:
     if not pid:
         return False
     try:
-        import os
         os.kill(pid, 0)
         return True
     except (OSError, ProcessLookupError):

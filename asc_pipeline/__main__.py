@@ -198,7 +198,48 @@ def _update() -> int:
 # run / submit / validate / import (unchanged logic)
 # ---------------------------------------------------------------------------
 
-async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
+def _store_submission(submission: dict, pi: PipelineInput) -> Path:
+    """Write the manufactured submission where the dashboard reads it back from
+    (output/<bundle>-<version>.json). Also emits the "submission stored:" stage
+    marker the dashboard's run tracker watches for."""
+    out = Path("output") / f"{pi.app.bundle_id}-{pi.app.version_string}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(submission, indent=2, ensure_ascii=False) + "\n")
+    log.info("submission stored: %s", out)
+    return out
+
+
+def _print_submit_success(submission_id: str, state: str | None) -> None:
+    bar = "=" * 66
+    print(f"\n{bar}\n[OK] Deployment completed successfully.\n"
+          f"     Status:   submitted to App Review — now UNDER REVIEW"
+          + (f"  [{state}]" if state else "") + "\n"
+          f"     Review submission id: {submission_id}\n"
+          "     Apple's review typically takes a few days to ~2-3 weeks; you'll get\n"
+          "     an email when it's approved, and it then goes live per your release setting.\n"
+          f"{bar}\n")
+
+
+async def _submit_after_deploy(cfg: Config, job, wait: bool) -> int:
+    """Full mode: create the review submission on the job deploy just produced,
+    instead of stopping at the manual gate."""
+    asc = build_asc_client(cfg)
+    try:
+        submission_id, state = await submit_stage(
+            asc, job, wait=wait,
+            interval=cfg.poll_interval_seconds, timeout=cfg.poll_timeout_seconds)
+    except PipelineHalt as e:
+        log.error("%s", e)
+        return EXIT_DEPLOY
+    finally:
+        await asc.aclose()
+    log.info("review submission created: %s", submission_id)
+    _print_submit_success(submission_id, state)
+    return EXIT_OK
+
+
+async def _run(cfg: Config, input_path: str, dry_run: bool,
+               submit: bool = False, wait: bool = False) -> int:
     try:
         pi, _coverage = load_input(input_path)
     except InputBlocked as e:
@@ -209,6 +250,8 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
         for p in e.problems:
             log.error("CONSOLE IMPORT BLOCKED: %s", p)
         return EXIT_INPUT
+    log.info("input valid: %s v%s (%d features)",
+             pi.app.bundle_id, pi.app.version_string, len(pi.concept.features))
 
     llm, aso_llm = build_manufacture_clients(cfg)
     aso = build_aso_engine(cfg)
@@ -225,6 +268,8 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
             return EXIT_MANUFACTURE
         finally:
             await close_llm(llm, aso_llm)
+        log.info("manufacture ok: %d listing(s)", len(submission.get("listings", [])))
+        _store_submission(submission, pi)
         plan = shape_stage(submission, pi)
         print(json.dumps({"submission": submission, "plan": plan}, indent=2))
         log.info("dry-run: manufacture + shape complete, no deploy")
@@ -256,6 +301,10 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
         if iris is not None:
             await iris.aclose()
 
+    log.info("App Store Connect: app %s ready (app_id=%s)", pi.app.bundle_id, app_id)
+    log.info("manufacture ok: %d listing(s)", len(submission.get("listings", [])))
+    _store_submission(submission, pi)
+
     plan = shape_stage(submission, pi)
     try:
         job = await deploy_stage(plan, pi.app.bundle_id, store,
@@ -269,7 +318,9 @@ async def _run(cfg: Config, input_path: str, dry_run: bool) -> int:
         log.error("resume with the same command once the cause is fixed (job %s)", job.id)
         return EXIT_DEPLOY
 
-    log.info("DEPLOY complete. job=%s version=%s", job.id, job.payload.get("version_id"))
+    log.info("deploy ok: job=%s version=%s", job.id, job.payload.get("version_id"))
+    if submit:
+        return await _submit_after_deploy(cfg, job, wait)
     if plan["manual_submit"]:
         print(f"\nMetadata pushed and verified. MANUAL SUBMIT GATE.\n"
               f"Review in App Store Connect, then run:\n"
@@ -295,14 +346,7 @@ async def _submit(cfg: Config, job_id: str, wait: bool) -> int:
     finally:
         await asc.aclose()
     log.info("review submission created: %s", submission_id)
-    bar = "=" * 66
-    print(f"\n{bar}\n[OK] Deployment completed successfully.\n"
-          f"     Status:   submitted to App Review — now UNDER REVIEW"
-          + (f"  [{state}]" if state else "") + "\n"
-          f"     Review submission id: {submission_id}\n"
-          "     Apple's review typically takes a few days to ~2-3 weeks; you'll get\n"
-          "     an email when it's approved, and it then goes live per your release setting.\n"
-          f"{bar}\n")
+    _print_submit_success(submission_id, state)
     return EXIT_OK
 
 
@@ -382,6 +426,10 @@ def main(argv: list[str] | None = None) -> int:
     p_run = sub.add_parser("run", help="validate -> manufacture -> deploy")
     p_run.add_argument("--input", required=True)
     p_run.add_argument("--dry-run", action="store_true")
+    p_run.add_argument("--submit", action="store_true",
+                       help="after a successful deploy, create the App Review submission (full deploy)")
+    p_run.add_argument("--wait", action="store_true",
+                       help="with --submit, wait for a PROCESSING build to finish before submitting")
 
     p_sub = sub.add_parser("submit", help="create the review submission for a deployed job")
     p_sub.add_argument("--job", required=True)
@@ -414,7 +462,8 @@ def main(argv: list[str] | None = None) -> int:
                         format="%(levelname)s %(name)s: %(message)s")
 
     if args.cmd == "run":
-        return asyncio.run(_run(cfg, args.input, args.dry_run))
+        return asyncio.run(_run(cfg, args.input, args.dry_run,
+                                submit=args.submit, wait=args.wait))
     if args.cmd == "submit":
         return asyncio.run(_submit(cfg, args.job, args.wait))
     if args.cmd == "validate-input":
