@@ -165,7 +165,7 @@ def _dashboard(port: int) -> int:
     import uvicorn
     print(f"dashboard: http://localhost:{port}")
     print(f"config:    {APP_HOME}")
-    uvicorn.run("asc_pipeline.dashboard.server:app", host="0.0.0.0", port=port)
+    uvicorn.run("asc_pipeline.dashboard.server:app", host="0.0.0.0", port=port, access_log=False)
     return EXIT_OK
 
 
