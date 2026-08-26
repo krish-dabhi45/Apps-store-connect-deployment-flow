@@ -281,6 +281,30 @@
   <label class="wide">Path to AuthKey .p8<input data-cfg="ASC_P8_PATH" autocomplete="off" placeholder="/…/AuthKey_XXXXXXXX.p8"></label>
   <label class="wide">NVIDIA API key(s), comma-separated<input data-cfg="NVIDIA_API_KEYS" autocomplete="off" placeholder="key1, key2"></label>
   <label class="wide">Apple ID — optional, only for session capture<input data-cfg="APPLE_ID" autocomplete="off" placeholder="you@example.com"></label>
+  <p class="wide note">Leave a field blank to keep its current value. The two secrets are never sent back to the browser, so they show blank even when set.</p>
+
+  <h3 class="wide">LLM</h3>
+  <label class="wide">Model <small>(must support guided_json / structured output)</small><input data-cfg="NVIDIA_MODEL" autocomplete="off" placeholder="meta/llama-3.1-70b-instruct"></label>
+  <label class="wide">ASO writer model <small>(blank = use the model above; point at a fast instruct model — the ASO writer picks from a shortlist, and a reasoning model bills its whole chain of thought for it)</small><input data-cfg="ASO_WRITER_MODEL" autocomplete="off" placeholder="blank = same as above"></label>
+  <label>Request timeout <small>(seconds per completion; 0 = wait as long as the model needs)</small><input data-cfg="LLM_REQUEST_TIMEOUT" type="number" min="0" step="1"></label>
+  <label>Max tokens <small>(blank = provider default)</small><input data-cfg="LLM_MAX_TOKENS" type="number" min="0" step="1"></label>
+  <label>Repair attempts <small>(per field, before halting to a human)</small><input data-cfg="LLM_MAX_ATTEMPTS" type="number" min="1" step="1"></label>
+  <label>Content temperature <small>(0–2)</small><input data-cfg="LLM_TEMPERATURE_CONTENT" type="number" min="0" max="2" step="0.1"></label>
+  <label>Requests per minute <small>(per API key)</small><input data-cfg="NVIDIA_RPM" type="number" min="1" step="1"></label>
+
+  <h3 class="wide">ASO keyword harvest</h3>
+  <p class="wide note">Every knob here is a latency knob: it buys keyword recall and costs wall clock on manufacture's critical path. The timeout is the ceiling that cost can reach before the run falls back to the generator's own keywords.</p>
+  <label class="radio wide"><input type="checkbox" data-cfg="ASO_ENABLED"> Run the ASO keyword harvest</label>
+  <label>Harvest timeout <small>(seconds, then fall back)</small><input data-cfg="ASO_TIMEOUT_SECONDS" type="number" min="1" step="1"></label>
+  <label>Candidate cap <small>(terms put through verification)</small><input data-cfg="ASO_CAP" type="number" min="1" step="1"></label>
+  <label>Harvest concurrency <small>(above ~12 the store starts returning 403s)</small><input data-cfg="ASO_CONCURRENCY" type="number" min="1" step="1"></label>
+
+  <h3 class="wide">Deploy &amp; polling</h3>
+  <label>App Store Connect concurrency <small>(in-flight requests; Apple's own tooling uses 10)</small><input data-cfg="ASC_MAX_CONCURRENCY" type="number" min="1" step="1"></label>
+  <label>Deploy attempts per phase<input data-cfg="DEPLOY_MAX_ATTEMPTS_PER_PHASE" type="number" min="1" step="1"></label>
+  <label>Poll interval <small>(seconds between version-state checks)</small><input data-cfg="POLL_INTERVAL_SECONDS" type="number" min="1" step="1"></label>
+  <label>Poll timeout <small>(seconds before giving up on a state change)</small><input data-cfg="POLL_TIMEOUT_SECONDS" type="number" min="1" step="1"></label>
+
   <div class="wide btnrow"><button type="button" id="btn-save-config" class="primary">Save configuration</button></div>
 
   <h3 class="wide">App Store Connect session</h3>

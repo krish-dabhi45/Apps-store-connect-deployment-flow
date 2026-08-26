@@ -88,6 +88,65 @@ CONFIG_FIELDS = [
     ("APPLE_ID", "Apple ID email (optional — only for session capture)", False),
 ]
 
+# Pipeline tuning knobs the dashboard may write, and how each one parses. Labels
+# and help text live in the template; this map is the trust boundary. A value
+# that fails to parse here is never written, because a bad number in .env does
+# not fail now — it fails at load_config() on every future run, including runs
+# launched from the CLI, and the operator would have no idea why.
+TUNING_FIELDS = {
+    "NVIDIA_MODEL": "str",
+    "ASO_WRITER_MODEL": "str",
+    "LLM_REQUEST_TIMEOUT": "float",
+    "LLM_MAX_TOKENS": "int",
+    "LLM_MAX_ATTEMPTS": "int",
+    "LLM_TEMPERATURE_CONTENT": "float",
+    "NVIDIA_RPM": "int",
+    "ASO_ENABLED": "bool",
+    "ASO_TIMEOUT_SECONDS": "float",
+    "ASO_CAP": "int",
+    "ASO_CONCURRENCY": "int",
+    "ASC_MAX_CONCURRENCY": "int",
+    "DEPLOY_MAX_ATTEMPTS_PER_PHASE": "int",
+    "POLL_INTERVAL_SECONDS": "int",
+    "POLL_TIMEOUT_SECONDS": "int",
+}
+
+# Knobs where 0 is not "unlimited" but a footgun: a 0 semaphore never admits a
+# request, 0 attempts never runs the phase, a 0s poll interval is a busy loop.
+_TUNING_MIN_ONE = {
+    "LLM_MAX_ATTEMPTS", "NVIDIA_RPM", "ASO_CAP", "ASO_CONCURRENCY",
+    "ASO_TIMEOUT_SECONDS", "ASC_MAX_CONCURRENCY",
+    "DEPLOY_MAX_ATTEMPTS_PER_PHASE", "POLL_INTERVAL_SECONDS",
+    "POLL_TIMEOUT_SECONDS",
+}
+
+
+def tuning_errors(vals: dict[str, str]) -> list[str]:
+    """Per-knob errors, checked BEFORE anything is written to .env."""
+    errs = []
+    for key, kind in TUNING_FIELDS.items():
+        if key not in vals or kind == "str":
+            continue
+        raw = vals[key]
+        if kind == "bool":
+            if raw not in ("0", "1"):
+                errs.append(f"{key}: expected 0 or 1, got {raw!r}")
+            continue
+        try:
+            num = float(raw) if kind == "float" else int(raw)
+        except ValueError:
+            want = "a number" if kind == "float" else "a whole number"
+            errs.append(f"{key}: expected {want}, got {raw!r}")
+            continue
+        if key in _TUNING_MIN_ONE:
+            if num < 1:
+                errs.append(f"{key}: must be at least 1, got {raw}")
+        elif num < 0:
+            errs.append(f"{key}: cannot be negative, got {raw}")
+        if key == "LLM_TEMPERATURE_CONTENT" and not (0.0 <= num <= 2.0):
+            errs.append(f"{key}: must be between 0 and 2, got {raw}")
+    return errs
+
 
 def _is_local(request: Request) -> bool:
     """Credential-writing and self-update are refused from anything but the host
@@ -105,29 +164,51 @@ def _freshness(cfg) -> tuple[bool, str | None]:
         return False, str(e)
 
 
+def _set_key(content: str, key: str, val: str) -> str:
+    """Replace KEY=... in place, or append it if absent. The replacement is a
+    lambda, not an f-string: re.sub processes backslashes in the replacement, so
+    a value containing one (a path, a key) would be mangled or raise."""
+    content, n = re.subn(rf"^{re.escape(key)}=.*$", lambda _m: f"{key}={val}",
+                         content, flags=re.MULTILINE)
+    return content if n else content + f"\n{key}={val}\n"
+
+
 def _write_env(values: dict[str, str]) -> None:
-    """Write ~/.asc-pipeline/.env from the bundled template, substituting the
-    provided keys — the exact logic of `asc-pipeline setup`, so both entry points
-    produce the same file. Any provided key the template lacks is appended, so a
-    value can never be silently dropped."""
-    home = CWD
-    if ENV_EXAMPLE.is_file():
+    """Update ~/.asc-pipeline/.env, substituting ONLY the provided keys.
+
+    Merges into the existing file when there is one. That is what makes partial
+    saves safe: saving a tuning knob must not reset the credentials, and saving
+    the credentials must not reset the tuning back to template defaults. Falls
+    back to the bundled template on first write — the exact logic of
+    `asc-pipeline setup`, so both entry points produce the same file. Any key the
+    base lacks is appended, so a value can never be silently dropped.
+    """
+    fresh = not ENV_PATH.is_file()
+    if not fresh:
+        content = ENV_PATH.read_text()
+    elif ENV_EXAMPLE.is_file():
         content = ENV_EXAMPLE.read_text()
-        for key, val in values.items():
-            content, n = re.subn(rf"^{re.escape(key)}=.*$", f"{key}={val}",
-                                 content, flags=re.MULTILINE)
-            if n == 0:
-                content += f"\n{key}={val}\n"
-        content = re.sub(r"^JOB_DB_PATH=.*$", f"JOB_DB_PATH={home / 'asc_jobs.db'}",
-                         content, flags=re.MULTILINE)
-        content = re.sub(r"^ASO_CACHE_DIR=.*$",
-                         f"ASO_CACHE_DIR={home / 'output' / 'aso' / 'cache'}",
-                         content, flags=re.MULTILINE)
     else:
-        content = "\n".join(f"{k}={v}" for k, v in values.items()) + "\n"
-        content += f"JOB_DB_PATH={home / 'asc_jobs.db'}\n"
-        content += f"ASO_CACHE_DIR={home / 'output' / 'aso' / 'cache'}\n"
+        content = ""
+    for key, val in values.items():
+        content = _set_key(content, key, val)
+    if fresh:
+        # Machine-local paths, pinned once at creation. Never rewritten on a
+        # later save — the operator may have pointed them somewhere else.
+        content = _set_key(content, "JOB_DB_PATH", str(CWD / "asc_jobs.db"))
+        content = _set_key(content, "ASO_CACHE_DIR",
+                           str(CWD / "output" / "aso" / "cache"))
     ENV_PATH.write_text(content)
+    # python-dotenv does NOT override an already-set os.environ, so this
+    # long-lived server process would keep serving the values it read at startup
+    # and the operator would see the save "not take". Re-read with override so
+    # /api/config reflects what is now on disk. Run subprocesses are unaffected
+    # either way — each one starts fresh and reads the file itself.
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(ENV_PATH, override=True)
+    except ImportError:
+        pass
 
 
 def field_errors(raw: dict) -> list[dict]:
@@ -355,6 +436,9 @@ async def api_config():
         "aso_enabled": cfg.aso_enabled,
         "session_fresh": fresh,
         "session_reason": reason,
+        # Current effective values, so the form shows what is actually in force
+        # rather than blank boxes. Attribute names are the keys lowercased.
+        "tuning": {k: getattr(cfg, k.lower(), None) for k in TUNING_FIELDS},
     })
     return out
 
@@ -369,20 +453,28 @@ async def api_write_config(body: ConfigBody, request: Request):
         return JSONResponse({"ok": False, "message":
             "Credentials can only be set from the machine running the dashboard "
             "(localhost), never over the network."}, status_code=403)
+    allowed = {f[0] for f in CONFIG_FIELDS} | set(TUNING_FIELDS)
     vals = {k: str(v).strip() for k, v in body.values.items()
-            if k in {f[0] for f in CONFIG_FIELDS} and str(v).strip()}
-    required = ["ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_P8_PATH", "NVIDIA_API_KEYS"]
-    missing = [k for k in required if not vals.get(k)]
-    if missing:
-        return JSONResponse({"ok": False, "message": f"missing required: {', '.join(missing)}"},
-                            status_code=422)
+            if k in allowed and str(v).strip()}
+    # Credentials are only mandatory when there is no .env yet. Once one exists,
+    # an omitted key means "leave it alone" — that is what lets the operator save
+    # a timeout without retyping secrets the form never shows back.
+    if not ENV_PATH.is_file():
+        required = ["ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_P8_PATH", "NVIDIA_API_KEYS"]
+        missing = [k for k in required if not vals.get(k)]
+        if missing:
+            return JSONResponse({"ok": False, "message": f"missing required: {', '.join(missing)}"},
+                                status_code=422)
+    errs = tuning_errors(vals)
+    if errs:
+        return JSONResponse({"ok": False, "message": "; ".join(errs)}, status_code=422)
     _write_env(vals)
     try:
         load_config(ENV_PATH).validate_runtime()   # e.g. the .p8 must exist
     except Exception as e:
         return {"ok": True, "written": str(ENV_PATH), "warning": str(e)}
     return {"ok": True, "written": str(ENV_PATH),
-            "message": "Configuration saved. Credentials validated."}
+            "message": "Configuration saved. Applies to the next run you launch."}
 
 
 class SessionBody(BaseModel):

@@ -813,6 +813,15 @@ async function loadHealth() {
       set("ASC_KEY_ID", d.asc_key_id);
       set("ASC_P8_PATH", d.asc_p8_path);
       set("APPLE_ID", d.apple_id);
+      // Tuning knobs show their effective value, not a blank box, so the
+      // operator edits what is actually in force. null = "provider default".
+      const t = d.tuning || {};
+      $$("[data-cfg]").forEach((el) => {
+        const k = el.dataset.cfg;
+        if (!(k in t)) return;
+        if (el.type === "checkbox") el.checked = !!t[k];
+        else el.value = t[k] === null || t[k] === undefined ? "" : String(t[k]);
+      });
     }
   } catch {
     const box = $("#health-box");
@@ -826,12 +835,15 @@ if ($("#health-box")) {
 
   $("#btn-save-config").onclick = async () => {
     const values = {};
-    $$("[data-cfg]").forEach((el) => { if (el.value.trim()) values[el.dataset.cfg] = el.value.trim(); });
+    $$("[data-cfg]").forEach((el) => {
+      if (el.type === "checkbox") values[el.dataset.cfg] = el.checked ? "1" : "0";
+      else if (el.value.trim()) values[el.dataset.cfg] = el.value.trim();
+    });
     const d = await post("/api/config", { values });
     if (d.ok) {
       banner(`✓ ${esc(d.message || "Configuration saved.")}`, "ok");
       modal(d.warning ? "info" : "ok", "Configuration saved",
-        (d.warning ? `<p class="note">Saved, but: ${esc(d.warning)}</p>` : "<p>Credentials saved and validated.</p>") +
+        (d.warning ? `<p class="note">Saved, but: ${esc(d.warning)}</p>` : "<p>Saved and validated. Tuning changes apply to the next run you launch; runs already in flight keep the values they started with.</p>") +
         `<p class="note">Written to <code>${esc(d.written)}</code>.</p>`);
       loadHealth();
     } else {
