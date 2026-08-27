@@ -174,7 +174,7 @@ def _dashboard(port: int) -> int:
 # update
 # ---------------------------------------------------------------------------
 
-_REPO = "git+https://github.com/krishdabhibeetonz-dotcom/Apps-store-connect-deployment-flow.git"
+_REPO = "git+https://github.com/krish-dabhi-beetonz/Apps-store-connect-deployment-flow.git"
 
 
 def _update() -> int:

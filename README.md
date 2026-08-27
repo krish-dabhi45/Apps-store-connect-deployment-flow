@@ -15,7 +15,7 @@ and stops at App Review (UNDER REVIEW). Apple's review itself is out of scope.
 ## Install
 
 ```bash
-pip install git+https://github.com/krishdabhibeetonz-dotcom/Apps-store-connect-deployment-flow.git
+pip install git+https://github.com/krish-dabhi-beetonz/Apps-store-connect-deployment-flow.git
 ```
 
 Verify:
