@@ -189,6 +189,7 @@ Newest first. One line per release: what changed and why anyone should update.
 
 | Version | Date | Commit | Change |
 |---|---|---|---|
+| 0.0.4 | 2026-08-27 | `aa0585e` | The dashboard config form now writes the LLM and pipeline tuning knobs (model, ASO writer model, request timeout, max tokens, repair attempts, temperature, RPM, ASO enable/timeout/cap/concurrency, ASC concurrency, deploy attempts, poll interval/timeout). Saves merge into the existing `~/.asc-pipeline/.env` instead of rewriting it from the template, so saving one knob no longer wipes credentials or resets the rest; every value is parsed and range-checked before anything is written. |
 | 0.0.3 | 2026-08-26 | `7069769` | Session capture bug fixed. First release pushed to `main` after the branch fix — earlier versions were stranded on `package-setup`. |
 | 0.0.2 | 2026-08-26 | `5a7b92d` | Baseline on `main` before the session capture fix. |
 
