@@ -406,25 +406,25 @@ def _prime_resume(job: Job, new_payload: dict) -> Job:
 
     The operator may have fixed the input since the halt, so the freshly-shaped
     plan/app_id overlay the stored payload — but version_id (recorded by a prior
-    PUSH_API) is preserved so a resume at PUSH_SESSION still knows its version.
-    The run state is reset only as far as each terminal state needs:
-      HALTED / RUNNING / PENDING -> resume at the stored phase, untouched.
-      FAILED (attempts exhausted) -> the operator is re-running after fixing the
-          cause; clear the exhausted counter so the phase runner re-enters it
-          instead of returning the terminal FAILED as-is.
-      DONE -> this version already deployed; a re-run re-applies current input, so
-          rewind to the first phase (the runner early-returns on DONE otherwise).
-          Every phase is an idempotent read-back reconcile, so re-running is cheap
-          and safe.
+    PUSH_API) is preserved so the run still knows its version.
+
+    The re-run ALWAYS re-enters from the first phase, not the phase the prior run
+    stopped at. Every phase is an idempotent read-back reconcile, so re-running
+    already-done work is cheap — and it is the only way an input fix that belongs
+    to an EARLIER phase actually lands. Concretely: a subscription's review
+    screenshot is uploaded in PUSH_API; if a prior run halted later (PUSH_SESSION,
+    a session-auth gate) and we resumed at that stored phase, the newly-added
+    screenshot would be skipped forever and the subscription would sit
+    MISSING_METADATA. Rewinding to the start closes that hole; the counter reset
+    also un-sticks a terminal FAILED so the runner re-enters instead of returning
+    it as-is.
     """
     merged = {**job.payload, **new_payload}
     if not new_payload.get("app_id") and job.payload.get("app_id"):
         merged["app_id"] = job.payload["app_id"]
     job.payload = merged
-    if job.status is Status.DONE:
-        job.phase = PHASE_ORDER[0]
-    if job.status in (Status.DONE, Status.FAILED):
-        job.attempt_count = 0
+    job.phase = PHASE_ORDER[0]
+    job.attempt_count = 0
     job.status = Status.PENDING
     job.last_error = None
     return job

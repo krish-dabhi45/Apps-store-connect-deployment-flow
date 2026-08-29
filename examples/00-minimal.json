@@ -1,13 +1,124 @@
 {
   "app": {
-    "bundle_id": "ds.minimaldemo.com",
+    "bundle_id": "app.arruler.com",
+    "sku": "app.arruler.com",
     "primary_category": "UTILITIES",
-    "name": "Minimal Demo"
+    "version_string": "1.0.0",
+    "copyright": "2026 Beetonz Infotech",
+    "primary_locale": "en-US",
+    "platform": "IOS",
+    "name": "ARRuler Measure & Scan",
+    "user_access": "FULL"
   },
   "concept": {
-    "pitch": "A minimal example showing every field that is not per-app falling back to its fleet default: sku follows bundle_id, version 1.0, free tier, MANUAL release, standard privacy label, no encryption, DSA confirmed."
+    "pitch": "An AR measuring and scanning kit for the phone camera. Point at an object to measure length, width, and height in metric or imperial, read angles and slopes off a surface, and count repeated items by tapping them on screen. The same camera reads QR codes, product barcodes, and printed URLs or text, with one-tap actions on what it finds. Measurements and markings can be drawn onto a captured photo and exported, and every measurement and scan is kept in an on-device history. Free with a banner ad; Pro removes ads and unlocks unlimited saved records and photo export.",
+    "features": [
+      "AR tape measure for length and width of objects and spaces",
+      "angle and slope finder with real-time surface guidance",
+      "height measurement for people, walls, doors, and furniture",
+      "object counter that marks and tracks items on screen",
+      "QR code and product barcode scanner with instant results",
+      "link and text detection through the camera with quick actions",
+      "photo capture with measurement annotations, drawing, and export",
+      "on-device history of past measurements and scans"
+    ],
+    "audience": "DIY renovators, tradespeople, and shoppers who need a measure and scan tool in their pocket",
+    "tone": "clear, friendly",
+    "changelog": []
+  },
+  "legal": {
+    "uses_non_exempt_encryption": false,
+    "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+    "dsa_trader_status_confirmed": true
   },
   "urls": {
-    "privacy_policy_url": "https://beetonz.com/privacy"
+    "marketing_url": "https://beetonz.com/apps/arruler",
+    "support_url": "https://beetonz.com/apps/arruler/support",
+    "privacy_policy_url": "https://mittalvagadiyapolicy.blogspot.com/2026/06/privacy-policy.html",
+    "privacy_choices_url": "https://mittalvagadiyapolicy.blogspot.com/2026/06/privacy-policy.html"
+  },
+  "privacy": {
+    "collects_data": false,
+    "collected": []
+  },
+  "review": {
+    "contact_first_name": "Mittal",
+    "contact_last_name": "Vagadiya",
+    "contact_email": "mittalvagadiyaios@gmail.com",
+    "contact_phone": "+919638919532",
+    "demo_account_required": false
+  },
+  "release": {
+    "release_type": "MANUAL"
+  },
+  "availability": {
+    "all_territories": true,
+    "territories": []
+  },
+  "price": {
+    "base_territory": "USA",
+    "amount": "0.00",
+    "currency": "USD"
+  },
+  "monetization": {
+    "subscription_plans": [
+      "Monthly",
+      "Yearly"
+    ],
+    "one_time_purchases": [
+      "Lifetime Pro"
+    ],
+    "terms_url": "https://beetonz.com/apps/arruler/terms",
+    "privacy_url": "https://mittalvagadiyapolicy.blogspot.com/2026/06/privacy-policy.html"
+  },
+  "products": {
+    "base_territory": "USA",
+    "subscription_group": "ARRuler Pro",
+    "subscriptions": [
+      {
+        "name": "Pro Weekly",
+        "product_id": "app.arruler.pro.weekly",
+        "period": "ONE_WEEK",
+        "price": "6.99"
+      },
+      {
+        "name": "Pro Yearly",
+        "product_id": "app.arruler.pro.yearly",
+        "period": "ONE_YEAR",
+        "price": "29.99"
+      }
+    ]
+  },
+  "media": {
+    "screenshots": [
+      {
+        "display_type": "APP_IPHONE_67",
+        "files": [
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/1.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/2.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/3.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/4.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/5.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/6.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/7.jpg"
+        ]
+      },
+      {
+        "display_type": "APP_IPHONE_65",
+        "files": [
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/1.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/2.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/3.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/4.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/5.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/6.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/7.jpg"
+        ]
+      }
+    ]
+  },
+  "deploy": {
+    "manual_submit": true,
+    "skip_session": false
   }
 }

@@ -64,39 +64,44 @@ def test_first_run_creates_one_job_and_completes():
 
 # ---- resume a HALTED job at its phase, with refreshed plan ----------------
 
-def test_rerun_resumes_a_halted_job_at_its_phase():
+def test_rerun_of_a_halted_job_reapplies_from_the_start_with_fixed_input():
     store = JobStore()
     rec1 = []
-    job = _run(store, _plan(marker="v1"), rec1, fail_at=Phase.PUSH_API)
-    assert job.status is Status.HALTED and job.phase is Phase.PUSH_API
+    job = _run(store, _plan(marker="v1"), rec1, fail_at=Phase.PUSH_SESSION)
+    assert job.status is Status.HALTED and job.phase is Phase.PUSH_SESSION
 
-    # Re-run same app+version, input fixed (new marker). Must reuse the row and
-    # re-enter at PUSH_API — NOT restart at VALIDATE, NOT a new id.
+    # Re-run same app+version, input fixed (new marker). Reuses the row (same id)
+    # but re-enters from the FIRST phase — so a fix that belongs to an earlier
+    # phase (e.g. the subscription review screenshot pushed in PUSH_API) is
+    # actually applied, instead of being skipped because the halt was later.
     rec2 = []
     job2 = _run(store, _plan(marker="v2"), rec2)
     assert job2.id == job.id
     assert job2.status is Status.DONE
-    assert [p for p, _ in rec2] == [Phase.PUSH_API, Phase.PUSH_SESSION]
-    # The refreshed plan (v2) is what the resumed phase saw, not the stale v1.
+    assert [p for p, _ in rec2] == [Phase.VALIDATE, Phase.PUSH_API, Phase.PUSH_SESSION]
+    # PUSH_API re-ran with the refreshed plan (v2), not the stale v1.
     assert all(m == "v2" for _, m in rec2)
 
 
 # ---- FAILED (attempts exhausted) is re-runnable, not stuck terminal -------
 
-def test_rerun_revives_a_failed_job():
+def test_rerun_revives_a_terminally_failed_job():
     store = JobStore()
-    rec = []
-    job = _run(store, _plan(marker="v1"), rec, fail_at=Phase.PUSH_API)
-    # exhaust it to FAILED
-    for _ in range(2):
-        job = _run(store, _plan(marker="v1"), [], fail_at=Phase.PUSH_API)
-    assert job.status is Status.FAILED
+    jid = _deploy_job_id(BUNDLE, _plan())
+    # A prior run that exhausted its retries and is sitting terminal FAILED.
+    store.create(jid, {"plan": _plan(marker="old"), "bundle_id": BUNDLE})
+    j = store.get(jid)
+    j.status, j.phase, j.attempt_count, j.last_error = (
+        Status.FAILED, Phase.PUSH_API, 3, "RetriableError:boom")
+    store.save(j)
 
-    # cause fixed -> re-run must clear the exhausted counter and finish
-    rec2 = []
-    job2 = _run(store, _plan(marker="fixed"), rec2)
-    assert job2.status is Status.DONE
-    assert Phase.PUSH_API in [p for p, _ in rec2]
+    # Cause fixed -> re-run must clear the exhausted counter and finish, not
+    # return the terminal FAILED as-is (phase_runner.run early-returns on FAILED).
+    rec = []
+    job2 = _run(store, _plan(marker="fixed"), rec)
+    assert job2.id == jid and job2.status is Status.DONE
+    assert Phase.PUSH_API in [p for p, _ in rec]
+    assert all(m == "fixed" for _, m in rec)
 
 
 # ---- DONE re-run re-applies current input from the start ------------------
