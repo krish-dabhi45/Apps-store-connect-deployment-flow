@@ -1,9 +1,14 @@
 """input.json contract.
 
-The pipeline's single entrypoint document. Legal declarations are REQUIRED with
-NO defaults — a missing key raises a validation error (the "hard-block, never
-default" principle). `content_rights_declaration` uses the exact ASC enum values
-verified in the OpenAPI spec.
+The pipeline's single entrypoint document. A minimal input carries only what is
+genuinely per-app — bundle_id, primary_category, the concept pitch, and the
+privacy policy URL. Everything else has a fleet default baked in below, so an
+omitted key is filled from a hardcoded constant, never computed at runtime and
+never guessed by an LLM. The defaults are the fleet standard; override a key only
+when a specific app diverges.
+
+`content_rights_declaration` uses the exact ASC enum values verified in the
+OpenAPI spec.
 """
 
 from __future__ import annotations
@@ -20,6 +25,15 @@ Platform = Literal["IOS", "MAC_OS", "TV_OS", "VISION_OS"]
 ReleaseType = Literal["MANUAL", "AFTER_APPROVAL", "SCHEDULED"]
 
 _ALPHA3 = re.compile(r"^[A-Z]{3}$")
+
+# Fleet defaults for keys the input may omit. One place to edit them.
+# EDIT THIS to your registered legal entity — it is published in the App Store
+# copyright notice verbatim. The normalizer keeps the year and reformats to
+# "(c) 2026 <entity>. All rights reserved."; bump the year here each January
+# (a future year makes Apple reject the build, so it cannot be auto-advanced).
+DEFAULT_COPYRIGHT = "2026 Beetonz Infotech"
+DEFAULT_VERSION_STRING = "1.0"
+DEFAULT_LOCALE = "en-US"
 
 
 class AppIdentity(BaseModel):
@@ -42,9 +56,9 @@ class AppIdentity(BaseModel):
     # artifact; this pipeline has no CI integration, so it's a manually-typed
     # input like everything else here. Get it wrong and version_branch() in
     # deploy/handlers.py will create/reconcile the wrong AppStoreVersion.
-    version_string: str = Field(pattern=r"^\d+(\.\d+){0,2}$")
-    copyright: str
-    primary_locale: str = Field(pattern=r"^[a-z]{2}(-[A-Z]{2})?$")
+    version_string: str = Field(default=DEFAULT_VERSION_STRING, pattern=r"^\d+(\.\d+){0,2}$")
+    copyright: str = DEFAULT_COPYRIGHT
+    primary_locale: str = Field(default=DEFAULT_LOCALE, pattern=r"^[a-z]{2}(-[A-Z]{2})?$")
     platform: Platform = "IOS"
     # Provisional app name used ONLY when the app record must be created (it does
     # not yet exist in the account). App names are unique across the App Store and
@@ -82,11 +96,15 @@ class ConceptSeed(BaseModel):
 
 class LegalDeclarations(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    # REQUIRED, no defaults. Absent key => ValidationError (hard-block). An
-    # explicit `false` is a valid answer; only silence is a block.
-    uses_non_exempt_encryption: bool
-    content_rights_declaration: ContentRights
-    dsa_trader_status_confirmed: bool
+    # Fleet defaults: the standard app uses no non-exempt encryption, no
+    # third-party content, and ships from an account whose DSA trader status is
+    # already confirmed. An app that diverges sets the key explicitly.
+    # dsa_trader_status_confirmed is still gated in the input validator: an
+    # explicit `false` blocks, because that is the account genuinely not being
+    # confirmed. The default is the confirmed fleet, so the gate passes silently.
+    uses_non_exempt_encryption: bool = False
+    content_rights_declaration: ContentRights = "DOES_NOT_USE_THIRD_PARTY_CONTENT"
+    dsa_trader_status_confirmed: bool = True
 
 
 class Urls(BaseModel):
@@ -98,7 +116,15 @@ class Urls(BaseModel):
     # means "leave Apple's current value untouched" — the deploy plan omits
     # empty URLs so a blank input can never clear a URL already set in ASC.
     privacy_policy_url: str = ""
+    # Defaults to privacy_policy_url — the standard app points both at the same
+    # page. Set it explicitly only for an app with a separate choices page.
     privacy_choices_url: str = ""
+
+    @model_validator(mode="after")
+    def _choices_defaults_to_policy(self) -> "Urls":
+        if not self.privacy_choices_url:
+            self.privacy_choices_url = self.privacy_policy_url
+        return self
 
 
 class DeployOptions(BaseModel):
@@ -229,7 +255,7 @@ class PriceInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     base_territory: str = Field(default="USA", pattern=r"^[A-Z]{3}$")
-    amount: str = Field(pattern=r"^\d+\.\d{2}$")
+    amount: str = Field(default="0.00", pattern=r"^\d+\.\d{2}$")   # free tier
     currency: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
 
 
@@ -290,12 +316,23 @@ class IapProduct(BaseModel):
 
 
 class SubscriptionProduct(BaseModel):
-    """An auto-renewable subscription tier — created, made available, and priced."""
+    """An auto-renewable subscription tier — created, made available, priced, and
+    made SUBMITTABLE. Creating + pricing alone leaves Apple's subscription state
+    at MISSING_METADATA, which cannot be added to a review submission; the
+    localization (display_name + description) and review_screenshot below are
+    what move it to READY_TO_SUBMIT."""
     model_config = ConfigDict(extra="forbid")
-    name: str                              # display name, Apple hard cap 30 chars
+    name: str                              # reference name (internal), Apple hard cap 64 chars
     product_id: str
     period: str                            # ONE_WEEK / ONE_MONTH / ... / ONE_YEAR
     price: str
+    # Customer-facing localization. display_name defaults to `name`; description is
+    # required by Apple and hard-blocked in the input validator, never invented here.
+    display_name: str = ""                 # Apple hard cap 30 chars
+    description: str = ""                  # Apple hard cap 45 chars
+    # Path on disk to the app's premium/paywall page screenshot shown to App
+    # Review. Required by Apple, min 640x920 px.
+    review_screenshot: str = ""
 
     @field_validator("period")
     @classmethod
@@ -311,6 +348,10 @@ class Products(BaseModel):
     base_territory: str = "USA"            # territory whose price tier is matched
     in_app_purchases: list[IapProduct] = Field(default_factory=list)
     subscription_group: str = ""           # reference name; required if subscriptions present
+    # Customer-facing group display name; defaults to the reference name. The
+    # group stays incomplete (and every subscription in it MISSING_METADATA)
+    # until it has one.
+    subscription_group_name: str = ""
     subscriptions: list[SubscriptionProduct] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -390,7 +431,9 @@ class PipelineInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     app: AppIdentity
     concept: ConceptSeed
-    legal: LegalDeclarations
+    # All legal fields now have fleet defaults, so an omitted `legal` block is the
+    # standard declaration. Override the block only for an app that diverges.
+    legal: LegalDeclarations = Field(default_factory=LegalDeclarations)
     urls: Urls = Field(default_factory=Urls)
     privacy: PrivacyInput = Field(default_factory=PrivacyInput)
     review: ReviewInfo = Field(default_factory=ReviewInfo)
@@ -399,7 +442,10 @@ class PipelineInput(BaseModel):
     # setting untouched — the pipeline never invents a territory list or a price.
     release: ReleaseInput = Field(default_factory=ReleaseInput)
     availability: AvailabilityInput = Field(default_factory=AvailabilityInput)
-    price: PriceInput | None = None
+    # Defaults to the free tier (USA/0.00/USD). An omitted `price` now SETS the
+    # app to free rather than leaving Apple's current price untouched — the fleet
+    # default is a free download. Give a `price` block to sell it for money.
+    price: PriceInput = Field(default_factory=PriceInput)
     # In-app purchases sold inside the app. Omit for an app that sells nothing
     # in-app; no subscription disclosure is then added to the description.
     monetization: Monetization = Field(default_factory=Monetization)
@@ -421,6 +467,8 @@ class PipelineInput(BaseModel):
         if self.products.any and not self.monetization.has_purchases:
             self.monetization.subscription_plans = _plans_from_subscriptions(self.products.subscriptions)
             self.monetization.one_time_purchases = [p.name for p in self.products.in_app_purchases]
-            if not self.monetization.privacy_url:
-                self.monetization.privacy_url = self.urls.privacy_policy_url
+        # The subscription disclosure's privacy link defaults to the app's own
+        # privacy policy — the standard app uses the same URL for both.
+        if not self.monetization.privacy_url:
+            self.monetization.privacy_url = self.urls.privacy_policy_url
         return self

@@ -108,13 +108,54 @@ def test_lowercase_territory_is_blocked():
     raise AssertionError("territories must be uppercase alpha-3")
 
 
-def test_missing_encryption_key_blocks():
-    bad = {**VALID, "legal": {k: v for k, v in VALID["legal"].items() if k != "uses_non_exempt_encryption"}}
-    try:
-        validate_input(bad)
-        assert False
-    except InputBlocked:
-        pass
+def test_minimal_input_fills_every_fleet_default():
+    """A minimal input carries only per-app keys; every listed field defaults."""
+    pi = validate_input({
+        "app": {"bundle_id": "com.acme.min", "primary_category": "PHOTO_AND_VIDEO"},
+        "concept": {"pitch": "A fast photo editor."},
+        "urls": {"privacy_policy_url": "https://acme.com/privacy"},
+    })
+    assert pi.app.sku == pi.app.bundle_id == "com.acme.min"   # sku := bundle_id
+    assert pi.app.version_string == "1.0"
+    assert pi.app.copyright == "2026 Beetonz Infotech"
+    assert pi.app.primary_locale == "en-US"
+    assert pi.app.platform == "IOS"
+    assert pi.app.user_access is None
+    assert pi.legal.uses_non_exempt_encryption is False
+    assert pi.legal.content_rights_declaration == "DOES_NOT_USE_THIRD_PARTY_CONTENT"
+    assert pi.legal.dsa_trader_status_confirmed is True
+    assert pi.privacy.collects_data is False
+    assert pi.deploy.manual_submit is True and pi.deploy.skip_session is False
+    assert pi.availability.all_territories is False and pi.availability.territories == []
+    # price defaults to the free tier
+    assert (pi.price.base_territory, pi.price.amount, pi.price.currency) == ("USA", "0.00", "USD")
+
+
+def test_privacy_choices_and_monetization_privacy_mirror_the_policy_url():
+    pi = validate_input({
+        "app": {"bundle_id": "com.acme.min", "primary_category": "PHOTO_AND_VIDEO"},
+        "concept": {"pitch": "x"},
+        "urls": {"privacy_policy_url": "https://acme.com/privacy"},
+    })
+    assert pi.urls.privacy_choices_url == "https://acme.com/privacy"
+    assert pi.monetization.privacy_url == "https://acme.com/privacy"
+
+
+def test_explicit_privacy_choices_url_is_not_overwritten():
+    pi = validate_input({
+        "app": {"bundle_id": "com.acme.min", "primary_category": "PHOTO_AND_VIDEO"},
+        "concept": {"pitch": "x"},
+        "urls": {"privacy_policy_url": "https://acme.com/privacy",
+                 "privacy_choices_url": "https://acme.com/choices"},
+    })
+    assert pi.urls.privacy_choices_url == "https://acme.com/choices"
+
+
+def test_missing_encryption_key_defaults_false():
+    """Fleet default: an omitted uses_non_exempt_encryption is the standard
+    no-encryption declaration, not a block."""
+    ok = {**VALID, "legal": {k: v for k, v in VALID["legal"].items() if k != "uses_non_exempt_encryption"}}
+    assert validate_input(ok).legal.uses_non_exempt_encryption is False
 
 
 def test_explicit_false_encryption_is_allowed():

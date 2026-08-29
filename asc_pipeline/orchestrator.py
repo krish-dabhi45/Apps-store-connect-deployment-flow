@@ -12,7 +12,6 @@ import asyncio
 import json
 import logging
 import sys
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,7 +22,7 @@ from .execution.auth import chrome_session
 from .execution.auth.jwt_token import JWTConfig, TokenProvider
 from .execution.auth.session import SessionAuth, SessionAuthUnavailable
 from .execution.iris_client import IrisClient
-from .execution.jobs import Job, JobStore, Status
+from .execution.jobs import PHASE_ORDER, Job, JobStore, Status
 from .execution.phase_runner import Handler, Phase
 from .execution.phase_runner import run as run_phases
 from .execution.plan import _review_details, to_deploy_plan
@@ -369,14 +368,66 @@ async def deploy_stage(
     job_id: str | None = None,
     app_id: str | None = None,
 ) -> Job:
-    job_id = job_id or f"job-{uuid.uuid4().hex[:12]}"
+    # Deterministic id per (app, version, platform). This is the whole fix for
+    # "does a new deployment resume the last one": with the old random id, every
+    # run inserted a brand-new job at VALIDATE and any prior progress was
+    # orphaned, so resume was unreachable from the normal entrypoint. A stable id
+    # means the SAME deployment maps to the SAME row, and the block below decides
+    # resume-vs-fresh from that row's state. An explicit job_id (tests) still wins.
+    job_id = job_id or _deploy_job_id(bundle_id, plan)
     payload = {"plan": plan, "bundle_id": bundle_id}
     # Seed the app id resolved by ensure_app_stage so PUSH_API skips the lookup;
     # left absent, push_api_handler still finds-or-halts as before (resume-safe).
     if app_id:
         payload["app_id"] = app_id
-    store.create(job_id, payload)
+
+    existing = store.get(job_id)
+    if existing is None:
+        store.create(job_id, payload)
+        log.info("deploy: no prior job for %s — fresh deployment (job %s)",
+                 job_id, job_id)
+    else:
+        job = _prime_resume(existing, payload)
+        store.save(job)
+        log.info("deploy: prior job found (%s at %s, attempt %d) — resuming at %s (job %s)",
+                 existing.status.value, existing.phase.value, existing.attempt_count,
+                 job.phase.value, job_id)
     return await run_phases(job_id, store, handlers, max_attempts_per_phase)
+
+
+def _deploy_job_id(bundle_id: str, plan: dict) -> str:
+    """Stable job id for one deployment target. Same app + version + platform =>
+    same row, so a re-run finds the prior job instead of orphaning it."""
+    return f"deploy:{bundle_id}:{plan['version']['versionString']}:{plan['platform']}"
+
+
+def _prime_resume(job: Job, new_payload: dict) -> Job:
+    """Turn a found prior job into a resumable one for THIS run.
+
+    The operator may have fixed the input since the halt, so the freshly-shaped
+    plan/app_id overlay the stored payload — but version_id (recorded by a prior
+    PUSH_API) is preserved so a resume at PUSH_SESSION still knows its version.
+    The run state is reset only as far as each terminal state needs:
+      HALTED / RUNNING / PENDING -> resume at the stored phase, untouched.
+      FAILED (attempts exhausted) -> the operator is re-running after fixing the
+          cause; clear the exhausted counter so the phase runner re-enters it
+          instead of returning the terminal FAILED as-is.
+      DONE -> this version already deployed; a re-run re-applies current input, so
+          rewind to the first phase (the runner early-returns on DONE otherwise).
+          Every phase is an idempotent read-back reconcile, so re-running is cheap
+          and safe.
+    """
+    merged = {**job.payload, **new_payload}
+    if not new_payload.get("app_id") and job.payload.get("app_id"):
+        merged["app_id"] = job.payload["app_id"]
+    job.payload = merged
+    if job.status is Status.DONE:
+        job.phase = PHASE_ORDER[0]
+    if job.status in (Status.DONE, Status.FAILED):
+        job.attempt_count = 0
+    job.status = Status.PENDING
+    job.last_error = None
+    return job
 
 
 async def _ensure_build_attached(client, app_id: str, version_id: str, version_string: str,
@@ -409,6 +460,33 @@ async def _ensure_build_attached(client, app_id: str, version_id: str, version_s
             f"(not VALID) — upload a new build via Xcode/Transporter, then re-run submit")
 
 
+async def _subscription_blockers(client, app_id: str, plan: dict) -> list[str]:
+    """Apple's own state for every subscription in the plan, as reasons. Reads
+    `state` rather than re-deriving Apple's completeness rules here."""
+    prods = (plan or {}).get("products") or {}
+    subs = prods.get("subscriptions") or []
+    if not subs:
+        return []
+    group_id = await client.find_subscription_group(app_id, prods.get("subscription_group", ""))
+    if not group_id:
+        return [f"subscription group {prods.get('subscription_group')!r} does not exist "
+                f"in App Store Connect — re-run deploy so PUSH_API creates it"]
+    out: list[str] = []
+    for p in subs:
+        sub_id = await client.find_subscription(group_id, p["product_id"])
+        if not sub_id:
+            out.append(f"subscription {p['product_id']} does not exist — re-run deploy")
+            continue
+        state = await client.subscription_state(sub_id)
+        if state == "MISSING_METADATA":
+            out.append(
+                f"subscription {p['product_id']} is MISSING_METADATA — it cannot be "
+                f"added to the review submission. Fix: set "
+                f"products.subscriptions[].description and .review_screenshot (the "
+                f"premium/paywall page, min 640x920 px) in the input, then re-run deploy")
+    return out
+
+
 async def _submit_preflight(client, app_id: str, version_id: str, plan: dict,
                             *, wait: bool, interval: float, timeout: float) -> None:
     """Verify the two prerequisites Apple enforces for a review submission, so a
@@ -424,6 +502,12 @@ async def _submit_preflight(client, app_id: str, version_id: str, plan: dict,
         wait=wait, interval=interval, timeout=timeout)
     if build_problem:
         reasons.append(build_problem)
+    # Subscriptions ride along on the version's review submission, but only once
+    # Apple has moved each one out of MISSING_METADATA (group display name +
+    # localization + App Review screenshot). A MISSING_METADATA subscription is
+    # simply not offered by "add for review", which is the failure this reports
+    # by product id instead of leaving it to be discovered by hand in ASC.
+    reasons += await _subscription_blockers(client, app_id, plan)
     if not await client.has_review_details(version_id):
         blockers = client.review_details_blockers((plan or {}).get("review_details") or {})
         detail = "; ".join(blockers) if blockers else "no review.contact_* fields were provided"

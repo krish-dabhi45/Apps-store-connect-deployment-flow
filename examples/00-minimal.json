@@ -1,0 +1,13 @@
+{
+  "app": {
+    "bundle_id": "ds.minimaldemo.com",
+    "primary_category": "UTILITIES",
+    "name": "Minimal Demo"
+  },
+  "concept": {
+    "pitch": "A minimal example showing every field that is not per-app falling back to its fleet default: sku follows bundle_id, version 1.0, free tier, MANUAL release, standard privacy label, no encryption, DSA confirmed."
+  },
+  "urls": {
+    "privacy_policy_url": "https://beetonz.com/privacy"
+  }
+}

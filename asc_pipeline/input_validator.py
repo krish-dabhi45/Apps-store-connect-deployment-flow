@@ -51,6 +51,21 @@ def validate_input(raw: dict) -> PipelineInput:
                     f"monetization.{field}", "not_a_url",
                     f"{field} must be a real http(s) URL, got {value!r} — a "
                     f"placeholder in the description is rejected on review"))
+    # A subscription is created and priced fine without a localization description
+    # and an App Review screenshot — and then sits in Apple's MISSING_METADATA
+    # state, invisible to the review submission, so "add for review" has nothing to
+    # select. Those two are NOT hard-blocked here (a deploy that only creates and
+    # prices products is legitimate); the deploy warns, and the submit preflight
+    # halts on Apple's own state, naming the product. What is worth catching at the
+    # front gate is a screenshot path that does not exist — free, and otherwise
+    # discovered by an open() deep inside the deploy.
+    for i, sub in enumerate(pi.products.subscriptions):
+        if sub.review_screenshot.strip() and not Path(sub.review_screenshot).is_file():
+            findings.append(Finding(
+                f"products.subscriptions.{i}.review_screenshot", "not_a_file",
+                f"{sub.review_screenshot!r} does not exist — the App Review "
+                f"screenshot for {sub.product_id} (the app's premium/paywall page, "
+                f"min 640x920 px)"))
     if findings:
         raise InputBlocked(findings)
     return pi
@@ -100,5 +115,6 @@ def to_concept(pi: PipelineInput) -> dict:
         # verbatim — the normalizer reformats these, it never decides them.
         "release": pi.release.model_dump(),
         "availability": pi.availability.model_dump(),
-        "price": pi.price.model_dump() if pi.price else None,
+        # Always present now — an omitted price defaults to the free tier.
+        "price": pi.price.model_dump(),
     }

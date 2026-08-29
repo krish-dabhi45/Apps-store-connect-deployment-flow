@@ -76,6 +76,61 @@ def test_list_output_is_allowed():
     assert parse_json('[{"dataType": "email"}]') == [{"dataType": "email"}]
 
 
+# --- value cleaning -------------------------------------------------------
+# Parsing recovers the object; these cover what is left INSIDE the strings.
+# A stray control token is not cosmetic: "<|im_end|>" is 10 of the 30 characters
+# name and subtitle get, so it fails check_char_limit and buys a full ~600s
+# regeneration of the whole object.
+
+
+def test_control_tokens_are_stripped_from_values():
+    got = parse_json('{"name": "Wi-Fi Test<|im_end|>", "subtitle": "Fix Wi-Fi<|eot_id|>"}')
+    assert got == {"name": "Wi-Fi Test", "subtitle": "Fix Wi-Fi"}
+
+
+def test_think_delimiters_are_stripped_from_values():
+    got = parse_json('{"subtitle": "</think>Fix home Wi-Fi"}')
+    assert got["subtitle"] == "Fix home Wi-Fi"
+
+
+def test_newlines_collapse_in_single_line_fields():
+    got = parse_json(r'{"name": "\n Wi-Fi Test \n", "keywords": "wifi,\nrouter"}')
+    assert got["name"] == "Wi-Fi Test"
+    assert got["keywords"] == "wifi, router"
+
+
+def test_escaped_newline_becomes_a_real_break_in_description():
+    """Double-escaped output arrives as the two characters \\ and n; Apple would
+    print that literally."""
+    got = parse_json(r'{"description": "Line one.\\nLine two."}')
+    assert got["description"] == "Line one.\nLine two."
+
+
+def test_description_keeps_its_paragraphs():
+    got = parse_json(r'{"description": "Para one.\n\nPara two."}')
+    assert got["description"] == "Para one.\n\nPara two."
+
+
+def test_zero_width_characters_are_stripped():
+    got = parse_json('{"name": "Wi\u200bFi\ufeff Test"}')
+    assert got["name"] == "WiFi Test"
+
+
+def test_cleaning_reaches_nested_and_list_values():
+    got = parse_json('{"aso": {"subtitle": "Fast<|im_end|>"}, "terms": ["router<|im_end|>", "wifi"]}')
+    assert got["aso"]["subtitle"] == "Fast"
+    assert got["terms"] == ["router", "wifi"]
+
+
+def test_clean_value_is_untouched():
+    assert parse_json(json.dumps(ANSWER)) == ANSWER
+
+
+def test_non_strings_survive_cleaning():
+    got = parse_json('{"ageRating": {"gambling": false, "level": 4}, "score": 1.5}')
+    assert got == {"ageRating": {"gambling": False, "level": 4}, "score": 1.5}
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

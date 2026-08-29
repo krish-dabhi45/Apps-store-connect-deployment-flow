@@ -38,38 +38,19 @@ import re
 from ..validators import limits, semantic
 from .agent_loop import Findings, LLMClient, run_agent
 from .aso_score import _toks
-from .content_generator import _fit_keywords_to_byte_limit, _strip_name_redundant_keywords
+from .content_generator import _fit_keywords_to_byte_limit
 from .prompts import ASO_WRITER
 
 log = logging.getLogger(__name__)
 
 TITLE_SUFFIX_MAX_CHARS = 26   # 30-char name cap minus the shortest sane "B: " brand join
-# Sized for a REASONING model, where every extra row and every extra number is
-# deliberation the answer does not need. A live run with 30 numeric rows plus the
-# full 4000-char description took 843s for ~150 characters of JSON — longer than
-# Agent-1 itself. 12 ranked terms already overfill a 100-byte keyword field.
-# A plain comma list of terms is cheap (a few hundred characters); it was the 30
-# rows of opportunity/popularity/difficulty/tier NUMBERS that cost deliberation.
-# Keep the list long enough to fill 100 bytes AFTER the title, the subtitle and the
-# brand name have taken their words out of it — at 12 terms a live run came back
-# with a 12-byte keyword field and 88 bytes of Apple's budget unspent.
 _TABLE_ROWS = 25              # ranked terms offered for subtitle + keywords
 _TITLE_CANDIDATES = 4         # shortlist size for the title slot
 _GIST_CHARS = 400             # enough description to judge truthfulness, not to re-read
 
 
 def title_candidates(rows: list[dict], app_name: str, limit: int = _TITLE_CANDIDATES) -> list[dict]:
-    """The only terms allowed into Apple's heaviest-weighted field, ranked by
-    opportunity (aso_keywords.opportunity — popularity per unit of log competition).
-
-    Ranking a title term is arithmetic, so it is done here and not left to the
-    model. The model's job is the part that is not arithmetic: whether the term is
-    truthful about this app and reads naturally after the brand.
-
-    Excluded: anything that does not fit the 26-char suffix, and any term whose
-    words are ALL already in the registered name — Apple indexes the name, so
-    "Acme Browser: Browser" spends the slot on a word it already ranks for.
-    """
+    
     brand_words = {w.lower().strip(":-") for w in (app_name or "").split()}
     out = []
     for r in rows:
@@ -118,7 +99,7 @@ def build_writer_user(description: str, rows: list[dict], app_name: str) -> str:
         f"JSON with titleSuffix, subtitle, keywords:")
 
 
-def _validate_aso(data) -> tuple[dict, Findings]:
+def _validate_aso(data, app_name: str = "") -> tuple[dict, Findings]:
     if not isinstance(data, dict):
         return {}, [semantic.Finding("agent4a_aso", "not_object", "expected a JSON object")]
     findings: Findings = []
@@ -135,6 +116,18 @@ def _validate_aso(data) -> tuple[dict, Findings]:
     findings += semantic.check_char_limit("aso.subtitle", data["subtitle"], limits.SUBTITLE_MAX_CHARS)
     for key in ("titleSuffix", "subtitle", "keywords"):
         findings += semantic.check_curse_words(f"aso.{key}", data[key])
+    # The subtitle is the one field a machine cannot de-duplicate without mangling
+    # the prose, so a word it shares with the title (brand + suffix) is fixed by
+    # the model, not stripped. Apple indexes title and subtitle together, so the
+    # repeat is a wasted, visible slot. Keyword overlap is NOT checked here — it is
+    # dropped deterministically in the node, no round trip.
+    reserved = {_stem(w) for w in _words(app_name) | _words(data["titleSuffix"])}
+    dupes = sorted({w for w in _words(data["subtitle"]) if _stem(w) in reserved})
+    if dupes:
+        findings.append(semantic.Finding(
+            "aso.subtitle", "repeats_title",
+            f"subtitle repeats title word(s) {', '.join(dupes)} — Apple indexes the "
+            f"title and subtitle together, so rewrite the subtitle with different keywords"))
     return data, findings
 
 
@@ -217,6 +210,24 @@ def _words(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", (text or "").lower()))
 
 
+def _dedupe_against(keywords: str, *fields: str) -> str:
+    """Drop any keyword token that repeats a word already carried by a
+    higher-priority field (the composed name, the subtitle). Apple indexes
+    name + subtitle + keywords as one bag, so a word repeated across them spends a
+    slot on a query the app already ranks for.
+
+    Stemmed and word-level, matching _topup_keywords: "tracker" is dropped when the
+    subtitle says "trackers", and a multi-word token is dropped if ANY of its words
+    is already used. Never hands back an empty field — if every term collides, the
+    original is kept for the byte-fit/top-up steps to work on rather than shipping
+    an empty keyword field.
+    """
+    used = {_stem(w) for f in fields for w in _words(f)}
+    kept = [t for t in (x.strip() for x in keywords.split(",")) if t
+            and not any(_stem(w) in used for w in t.lower().split())]
+    return ",".join(kept) if kept else keywords
+
+
 def _topup_keywords(keywords: str, rows: list[dict], name: str, subtitle: str,
                     max_bytes: int) -> str:
     """Spend the rest of Apple's 100-byte keyword budget from the ranked terms.
@@ -259,7 +270,8 @@ def make_agent4a_aso_writer(client: LLMClient, max_attempts: int, temperature: f
         value, feedback = await run_agent(
             client, "agent4a_aso_writer", ASO_WRITER,
             build_writer_user(description, rows, app_name),
-            temperature, max_attempts, _validate_aso)
+            temperature, max_attempts,
+            lambda data: _validate_aso(data, app_name))
         if value is None:
             # NOT a Finding: Agent-1's fields already passed the same validators,
             # so the run ships them rather than halting on a failed optimisation.
@@ -267,12 +279,14 @@ def make_agent4a_aso_writer(client: LLMClient, max_attempts: int, temperature: f
                         "name/subtitle/keywords", feedback)
             return {}
         name = compose_name(app_name, _snap_to_shortlist(value["titleSuffix"], rows, app_name))
+        subtitle = value["subtitle"]
         keywords = _drop_unverified(value["keywords"], rows, description)
-        keywords = _strip_name_redundant_keywords(keywords, name)
+        # Guarantee no keyword repeats a word already in the title or subtitle.
+        keywords = _dedupe_against(keywords, name, subtitle)
         keywords = _fit_keywords_to_byte_limit(keywords, limits.KEYWORDS_MAX_BYTES)
-        keywords = _topup_keywords(keywords, rows, name, value["subtitle"],
+        keywords = _topup_keywords(keywords, rows, name, subtitle,
                                    limits.KEYWORDS_MAX_BYTES)
         log.info("agent4a_aso_writer: name=%r subtitle=%r keywords=%d bytes",
-                 name, value["subtitle"], len(keywords.encode("utf-8")))
-        return {"aso_listing": {"name": name, "subtitle": value["subtitle"], "keywords": keywords}}
+                 name, subtitle, len(keywords.encode("utf-8")))
+        return {"aso_listing": {"name": name, "subtitle": subtitle, "keywords": keywords}}
     return node

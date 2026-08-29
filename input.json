@@ -1,0 +1,133 @@
+{
+ "app": {
+  "bundle_id": "app.arruler.com",
+  "sku": "app.arruler.com",
+  "primary_category": "UTILITIES",
+  "version_string": "1.0.0",
+  "copyright": "2026 Beetonz Infotech",
+  "primary_locale": "en-US",
+  "platform": "IOS",
+  "name": "AR Ruler Measure & Scan",
+  "user_access": "FULL"
+ },
+ "concept": {
+  "pitch": "An AR measuring and scanning kit for the phone camera. Point at an object to measure length, width, and height in metric or imperial, read angles and slopes off a surface, and count repeated items by tapping them on screen. The same camera reads QR codes, product barcodes, and printed URLs or text, with one-tap actions on what it finds. Measurements and markings can be drawn onto a captured photo and exported, and every measurement and scan is kept in an on-device history. Free with a banner ad; Pro removes ads and unlocks unlimited saved records and photo export.",
+  "features": [
+   "AR tape measure for length and width of objects and spaces",
+   "angle and slope finder with real-time surface guidance",
+   "height measurement for people, walls, doors, and furniture",
+   "object counter that marks and tracks items on screen",
+   "QR code and product barcode scanner with instant results",
+   "link and text detection through the camera with quick actions",
+   "photo capture with measurement annotations, drawing, and export",
+   "on-device history of past measurements and scans"
+  ],
+  "audience": "DIY renovators, tradespeople, and shoppers who need a measure and scan tool in their pocket",
+  "tone": "clear, friendly",
+  "changelog": []
+ },
+ "legal": {
+  "uses_non_exempt_encryption": false,
+  "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+  "dsa_trader_status_confirmed": true
+ },
+ "urls": {
+  "marketing_url": "https://beetonz.com/apps/arruler",
+  "support_url": "https://beetonz.com/apps/arruler/support",
+  "privacy_policy_url": "https://mittalvagadiyapolicy.blogspot.com/2026/06/privacy-policy.html",
+  "privacy_choices_url": "https://mittalvagadiyapolicy.blogspot.com/2026/06/privacy-policy.html"
+ },
+ "privacy": {
+  "collects_data": false,
+  "collected": []
+ },
+ "review": {
+  "contact_first_name": "Mittal",
+  "contact_last_name": "Vagadiya",
+  "contact_email": "mittalvagadiyaios@gmail.com",
+  "contact_phone": "+919638919532",
+  "demo_account_required": false
+ },
+ "release": {
+  "release_type": "MANUAL"
+ },
+ "availability": {
+  "all_territories": true,
+  "territories": []
+ },
+ "price": {
+  "base_territory": "USA",
+  "amount": "0.00",
+  "currency": "USD"
+ },
+ "monetization": {
+  "subscription_plans": [
+   "Monthly",
+   "Yearly"
+  ],
+  "one_time_purchases": [
+   "Lifetime Pro"
+  ],
+  "terms_url": "https://beetonz.com/apps/arruler/terms",
+  "privacy_url": "https://mittalvagadiyapolicy.blogspot.com/2026/06/privacy-policy.html"
+ },
+ "products": {
+  "base_territory": "USA",
+  "subscription_group": "ARRuler Pro",
+  "subscriptions": [
+   {
+    "name": "Pro Weekly",
+    "product_id": "app.arruler.pro.weekly",
+    "period": "ONE_WEEK",
+    "price": "6.99",
+    "display_name": "Pro Weekly",
+    "description": "Unlimited measurements, no ads, photo export.",
+    "review_screenshot": ""
+   },
+   {
+    "name": "Pro Yearly",
+    "product_id": "app.arruler.pro.yearly",
+    "period": "ONE_YEAR",
+    "price": "29.99",
+    "display_name": "Pro Yearly",
+    "description": "Unlimited measurements, no ads, photo export.",
+    "review_screenshot": ""
+   }
+  ],
+  "subscription_group_name": "AR Ruler Pro"
+ },
+ "media": {
+  "screenshots": [
+   {
+    "display_type": "APP_IPHONE_67",
+    "files": [
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/ss/id/1.jpg",
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/ss/id/2.jpg",
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/ss/id/3.jpg",
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/ss/id/4.jpg",
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/ss/id/5.jpg",
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/ss/id/6.jpg",
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/ss/id/7.jpg",
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/premium.jpg"
+    ]
+   },
+   {
+    "display_type": "APP_IPHONE_65",
+    "files": [
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/ss/ix/1.jpg",
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/ss/ix/2.jpg",
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/ss/ix/3.jpg",
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/ss/ix/4.jpg",
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/ss/ix/5.jpg",
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/ss/ix/6.jpg",
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/ss/ix/7.jpg",
+     "/Users/mittalvagadiya/Documents/Dhruvi Rakholiya/AR Ruler/AR Ruler_ios_Assets/premium.jpg"
+    ]
+   }
+  ]
+ },
+ "deploy": {
+  "manual_submit": true,
+  "skip_session": false
+ }
+}

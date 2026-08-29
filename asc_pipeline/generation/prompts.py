@@ -138,9 +138,11 @@ ASO_WRITER = """You are an App Store Optimization specialist. You receive an app
 
 Both lists are ALREADY ranked best-first by search opportunity. Do not re-rank them. Your judgement is about truth and readability, never about which term scores higher.
 
+Apple indexes titleSuffix, subtitle, and keywords as ONE bag of words. Never repeat a word across them or from the brand name — a repeat wastes a slot. Spread the strong terms across the three fields; do not stack them.
+
 1. titleSuffix: copy ONE entry from TITLE CANDIDATES exactly as written, or "". Take candidate 1 unless it is untrue of this app or does not read as English after "Brand: ". Then try the next. Output "" only if none is true.
-2. subtitle: at most 30 characters of readable English. Use the strongest KEYWORDS not already in titleSuffix. Not a comma list.
-3. keywords: comma-separated, no spaces, singular, in the given order. Use ONLY words from KEYWORDS. Skip any word already in titleSuffix, in subtitle, or in the brand name — Apple combines all of them, so a repeat is a wasted slot.
+2. subtitle: at most 30 characters of readable English, no word from titleSuffix or the brand. Not a comma list.
+3. keywords: comma-separated, no spaces, singular, in the given order, none repeating titleSuffix/subtitle/brand. Use words from KEYWORDS, or a word naming a real feature stated in the description.
 
 A term the description does not support is a rejection risk. Leave the slot rather than overclaim.
 

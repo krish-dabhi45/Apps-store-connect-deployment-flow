@@ -28,7 +28,7 @@ def test_dailyplanner_console_imports_exact_field_values():
     pi, _report = import_console_document(CONSOLE_DOC)
 
     assert pi.app.bundle_id == "com.acmeapps.dailyplanner"
-    assert pi.app.sku == "ACME-DP-IOS-2026"
+    assert pi.app.sku == "com.acmeapps.dailyplanner"  # sku is forced equal to bundle_id
     assert pi.app.primary_category == "PRODUCTIVITY"  # "Productivity" -> _category_id()
     assert pi.app.version_string == "3.2.0"  # from Signed Build.version, not app_level_info
     assert pi.app.copyright == "© 2026 Acme Apps Pvt. Ltd. All rights reserved."

@@ -773,6 +773,80 @@ class AscClient:
         data = await self._request("POST", "/v1/subscriptionPrices", json=body)
         return data["data"]["id"]
 
+    # ---- subscription review metadata (localizations + review screenshot) --
+    # Group/product/availability/price make a subscription EXIST and be PRICED —
+    # they do not make it SUBMITTABLE. Apple holds a subscription in
+    # MISSING_METADATA until its group has a display name, the subscription has a
+    # localization (display name + description), and it has an App Review
+    # screenshot (the paywall/premium page). A MISSING_METADATA subscription
+    # cannot be added to a review submission — that is the "add for review" step
+    # blocking with nothing to select. `subscription_state` reads Apple's own
+    # verdict so the submit preflight names the blocked product instead of
+    # re-deriving the rules here.
+
+    async def upsert_subscription_group_localization(
+            self, group_id: str, locale: str, name: str) -> str:
+        """The group's customer-facing display name for one locale."""
+        data = await self._request(
+            "GET", f"/v1/subscriptionGroups/{group_id}/subscriptionGroupLocalizations")
+        for loc in data.get("data", []):
+            if loc.get("attributes", {}).get("locale") == locale:
+                await self.reconcile("subscriptionGroupLocalizations", loc["id"],
+                                     {"name": name}, current=loc.get("attributes", {}))
+                return loc["id"]
+        body = {"data": {"type": "subscriptionGroupLocalizations",
+            "attributes": {"name": name, "locale": locale},
+            "relationships": {"subscriptionGroup": {
+                "data": {"type": "subscriptionGroups", "id": group_id}}}}}
+        return (await self._request("POST", "/v1/subscriptionGroupLocalizations",
+                                    json=body))["data"]["id"]
+
+    async def upsert_subscription_localization(self, sub_id: str, locale: str,
+                                               name: str, description: str) -> str:
+        """The subscription's display name + description for one locale. Both are
+        what the customer sees on the App Store purchase sheet, and both are
+        required before Apple leaves MISSING_METADATA."""
+        attrs = {"name": name}
+        if description:
+            attrs["description"] = description
+        data = await self._request(
+            "GET", f"/v1/subscriptions/{sub_id}/subscriptionLocalizations")
+        for loc in data.get("data", []):
+            if loc.get("attributes", {}).get("locale") == locale:
+                await self.reconcile("subscriptionLocalizations", loc["id"], attrs,
+                                     current=loc.get("attributes", {}))
+                return loc["id"]
+        body = {"data": {"type": "subscriptionLocalizations",
+            "attributes": {**attrs, "locale": locale},
+            "relationships": {"subscription": {
+                "data": {"type": "subscriptions", "id": sub_id}}}}}
+        return (await self._request("POST", "/v1/subscriptionLocalizations",
+                                    json=body))["data"]["id"]
+
+    async def upload_subscription_review_screenshot(self, sub_id: str, file_path: str) -> str:
+        """Upload the App Review screenshot (the app's premium/paywall page) for
+        one subscription. Idempotent: the relationship is to-ONE, so an existing
+        screenshot is kept — unless its asset processing FAILED (e.g. under
+        Apple's 640x920 minimum), in which case it is deleted and re-uploaded, or
+        the subscription would sit MISSING_METADATA forever with a dead asset."""
+        data = await self._get_optional(f"/v1/subscriptions/{sub_id}/appStoreReviewScreenshot")
+        existing = (data or {}).get("data")
+        if existing:
+            state = (existing.get("attributes", {}).get("assetDeliveryState") or {}).get("state")
+            if state != "FAILED":
+                return existing["id"]
+            await self._request(
+                "DELETE", f"/v1/subscriptionAppStoreReviewScreenshots/{existing['id']}")
+        return await self._upload_asset(
+            "subscriptionAppStoreReviewScreenshots", file_path,
+            {"subscription": {"data": {"type": "subscriptions", "id": sub_id}}})
+
+    async def subscription_state(self, sub_id: str) -> str | None:
+        """MISSING_METADATA / READY_TO_SUBMIT / ... — Apple's own submittability
+        verdict for the subscription."""
+        data = await self._request("GET", f"/v1/subscriptions/{sub_id}")
+        return data.get("data", {}).get("attributes", {}).get("state")
+
     # ---- app screenshots (reserve -> upload -> commit) --------------------
     # Apple's asset upload is a 3-step dance, verified live: reserve an appScreenshot
     # (returns uploadOperations with pre-signed URLs), PUT the bytes to each, then
@@ -808,17 +882,20 @@ class AscClient:
             await self._request("DELETE", f"/v1/appScreenshots/{sid}")
         return len(failed)
 
-    async def upload_screenshot(self, set_id: str, file_path: str) -> str:
-        """Reserve, upload, and commit one screenshot. Returns the appScreenshot id.
-        The PUTs go to Apple's pre-signed asset URLs (absolute — not the ASC base),
-        so they use a bare client. Raises AscApiError on any failed transfer."""
+    async def _upload_asset(self, resource_type: str, file_path: str,
+                            relationships: dict) -> str:
+        """Reserve, upload, and commit one asset. Returns its id. Apple's asset
+        dance is identical for every asset type (appScreenshots,
+        subscriptionAppStoreReviewScreenshots, ...) — only the resource name and
+        the owning relationship differ. The PUTs go to Apple's pre-signed asset
+        URLs (absolute — not the ASC base), so they use a bare client. Raises
+        AscApiError on any failed transfer."""
         raw = open(file_path, "rb").read()
         checksum = hashlib.md5(raw).hexdigest()
-        reserve = {"data": {"type": "appScreenshots",
+        reserve = {"data": {"type": resource_type,
             "attributes": {"fileName": os.path.basename(file_path), "fileSize": len(raw)},
-            "relationships": {"appScreenshotSet": {
-                "data": {"type": "appScreenshotSets", "id": set_id}}}}}
-        resp = await self._request("POST", "/v1/appScreenshots", json=reserve)
+            "relationships": relationships}}
+        resp = await self._request("POST", f"/v1/{resource_type}", json=reserve)
         sid = resp["data"]["id"]
         ops = resp["data"]["attributes"].get("uploadOperations") or []
         async with httpx.AsyncClient(timeout=180.0) as up:
@@ -827,11 +904,15 @@ class AscClient:
                 chunk = raw[op["offset"]:op["offset"] + op["length"]]
                 r = await up.request(op["method"], op["url"], headers=headers, content=chunk)
                 if r.status_code >= 400:
-                    raise AscApiError(r.status_code, f"screenshot PUT failed: {r.text[:200]}")
-        commit = {"data": {"type": "appScreenshots", "id": sid,
+                    raise AscApiError(r.status_code, f"{resource_type} PUT failed: {r.text[:200]}")
+        commit = {"data": {"type": resource_type, "id": sid,
             "attributes": {"uploaded": True, "sourceFileChecksum": checksum}}}
-        await self._request("PATCH", f"/v1/appScreenshots/{sid}", json=commit)
+        await self._request("PATCH", f"/v1/{resource_type}/{sid}", json=commit)
         return sid
+
+    async def upload_screenshot(self, set_id: str, file_path: str) -> str:
+        return await self._upload_asset("appScreenshots", file_path,
+            {"appScreenshotSet": {"data": {"type": "appScreenshotSets", "id": set_id}}})
 
     # ---- build selection --------------------------------------------------
     # Uploading a binary is out of scope (Xcode/Transporter only). But a version

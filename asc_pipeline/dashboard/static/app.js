@@ -28,7 +28,11 @@ const ROW_HTML = {
     <input class="p-price" placeholder="price, e.g. 4.99" data-re="^\\d+\\.\\d{2}$">`,
   screens: () => `
     <select class="s-type"><option>APP_IPHONE_67</option><option>APP_IPHONE_65</option><option>APP_IPHONE_61</option><option>APP_IPHONE_58</option><option>APP_IPHONE_55</option><option>APP_IPHONE_47</option><option>APP_IPAD_PRO_129</option><option>APP_IPAD_PRO_3GEN_129</option><option>APP_IPAD_PRO_3GEN_11</option><option>APP_IPAD_105</option><option>APP_IPAD_97</option></select>
-    <textarea class="s-files" rows="3" placeholder="absolute file paths, one per line"></textarea>`,
+    <div class="s-up">
+      <label class="s-pick">Upload images<input type="file" class="s-upload" accept="image/png,image/jpeg" multiple hidden></label>
+      <span class="s-status muted"></span>
+    </div>
+    <textarea class="s-files" rows="3" placeholder="pick images above, or paste absolute file paths (one per line)"></textarea>`,
 };
 
 function addRow(list, fill) {
@@ -42,6 +46,49 @@ function addRow(list, fill) {
 }
 
 $$("button.add").forEach((b) => (b.onclick = () => addRow(b.dataset.list)));
+
+/* ---------- screenshot upload (local file -> server path) ---------- */
+
+const fileToB64 = (file) => new Promise((res, rej) => {
+  const r = new FileReader();
+  r.onload = () => res(String(r.result).split(",")[1]);   // strip the data: prefix
+  r.onerror = rej;
+  r.readAsDataURL(file);
+});
+const imgDims = (file) => new Promise((res) => {
+  const i = new Image();
+  i.onload = () => res(`${i.naturalWidth}×${i.naturalHeight}`);
+  i.onerror = () => res("?×?");
+  i.src = URL.createObjectURL(file);
+});
+
+// Delegated so it works for every screenshot row, including ones added later.
+// Uploads the picked images to /api/screenshots, appends the saved server paths
+// into this row's files box (deploy reads those paths verbatim), and reports the
+// pixel size of each so a wrong-size shot is visible before a deploy, not after.
+document.addEventListener("change", async (e) => {
+  const el = e.target;
+  if (!el.classList || !el.classList.contains("s-upload")) return;
+  const files = [...el.files];
+  el.value = "";                                   // allow re-picking the same file
+  if (!files.length) return;
+  const row = el.closest(".row");
+  const status = row.querySelector(".s-status");
+  const ta = row.querySelector(".s-files");
+  status.textContent = `Uploading ${files.length} image(s)…`;
+  try {
+    const dims = await Promise.all(files.map(async (f) => `${f.name} ${await imgDims(f)}`));
+    const items = await Promise.all(files.map(async (f) => ({ name: f.name, b64: await fileToB64(f) })));
+    const d = await post("/api/screenshots", { items });
+    const paths = (d.files || []).map((f) => f.path);
+    if (paths.length) ta.value = [ta.value.trim(), ...paths].filter(Boolean).join("\n");
+    const errMsg = (d.errors || []).map((x) => `${x.name || "file"}: ${x.message}`).join("; ");
+    status.textContent = [paths.length ? `Added ${paths.length} — ${dims.join(", ")}` : "",
+      errMsg ? `⚠ ${errMsg}` : ""].filter(Boolean).join(" · ");
+  } catch (err) {
+    status.textContent = `Upload failed: ${err.message || err}`;
+  }
+});
 
 /* ---------- UI toggles ---------- */
 
@@ -316,9 +363,9 @@ function formIsEmpty(input) {
 function warnEmptyForm() {
   banner("The form is empty — nothing has been loaded into it yet.", "err");
   modal("err", "Nothing to validate", `<p>The form has no app document in it.</p>` +
-    `<p class="note">Pick one under <strong>Import / export JSON → Load a bundled example</strong>,
-      or paste an <code>input.json</code> and press <strong>Load into form</strong>.
-      The examples in <code>examples/</code> all pass this gate unchanged.</p>`);
+    `<p class="note">Fill in the fields, or paste an <code>input.json</code> into
+      <strong>Data Import</strong> and press <strong>Load into Form</strong> — or import an
+      App Store Connect console export from the Operations panel.</p>`);
 }
 
 $("#btn-validate").onclick = async () => {
@@ -959,3 +1006,58 @@ if (mobileToggle && sidebar) {
     }
   });
 }
+
+/* ═══════════════════════════════════════════
+   Field suggestions (Chrome-style autofill)
+   The form submits over fetch, never a real form submit, so the browser never
+   records field history of its own. We keep our own: every value typed is saved
+   per-field in localStorage and offered back through a native <datalist> — the
+   same dropdown the category/locale fields already use. Per-machine convenience
+   only; nothing is sent anywhere and losing it costs one retype.
+   ═══════════════════════════════════════════ */
+const SUGGEST_KEY = "asc-suggest";
+const SUGGEST_MAX = 10;
+
+// Only free-text inputs, and never a field with a curated list (categories,
+// locales) or a secret. Passwords must never land in localStorage.
+function suggestFields() {
+  return $$("input[data-field]").filter((el) =>
+    !["checkbox", "radio", "password"].includes(el.type) &&
+    !el.hasAttribute("list") &&
+    !/password/i.test(el.dataset.field));
+}
+
+function readSuggest() {
+  try { return JSON.parse(localStorage.getItem(SUGGEST_KEY)) || {}; }
+  catch { return {}; }
+}
+
+function saveSuggestions() {
+  const store = readSuggest();
+  for (const el of suggestFields()) {
+    const val = el.value.trim();
+    if (!val) continue;
+    const prev = (store[el.dataset.field] || []).filter((v) => v !== val);
+    store[el.dataset.field] = [val, ...prev].slice(0, SUGGEST_MAX);  // most-recent first
+  }
+  try { localStorage.setItem(SUGGEST_KEY, JSON.stringify(store)); } catch { /* private mode */ }
+}
+
+function hydrateSuggestions() {
+  const store = readSuggest();
+  for (const el of suggestFields()) {
+    const values = store[el.dataset.field];
+    if (!values || !values.length) continue;
+    const id = `sug:${el.dataset.field}`;
+    let dl = document.getElementById(id);
+    if (!dl) { dl = document.createElement("datalist"); dl.id = id; document.body.appendChild(dl); }
+    dl.replaceChildren(...values.map((v) => { const o = document.createElement("option"); o.value = v; return o; }));
+    el.setAttribute("list", id);
+  }
+}
+
+// Save on either action — even a failed validate is worth remembering, so the
+// value is suggested next time regardless of whether it passed the gate.
+$("#btn-validate")?.addEventListener("click", saveSuggestions);
+$("#btn-deploy")?.addEventListener("click", saveSuggestions);
+hydrateSuggestions();

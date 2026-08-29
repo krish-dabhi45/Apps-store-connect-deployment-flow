@@ -19,9 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.generation.aso_keywords import (AsoEngine, _brand_token,
                                                   country_from_locale, opportunity)
-from asc_pipeline.generation.aso_writer import (TITLE_SUFFIX_MAX_CHARS, _drop_unverified,
-                                                _snap_to_shortlist, _validate_aso,
-                                                build_writer_user, compose_name,
+from asc_pipeline.generation.aso_writer import (TITLE_SUFFIX_MAX_CHARS, _dedupe_against,
+                                                _drop_unverified, _snap_to_shortlist,
+                                                _validate_aso, build_writer_user, compose_name,
                                                 title_candidates)
 from asc_pipeline.generation.graph import run_manufacture
 from asc_pipeline.validators import limits
@@ -191,6 +191,32 @@ def test_unverified_keywords_are_dropped_not_repaired():
     assert _drop_unverified("crypto,casino", rows, "") == "crypto,casino"
 
 
+def test_dedupe_drops_keywords_already_in_title_or_subtitle():
+    # "browser" is in the name, "blocker" is in the subtitle; both go. Stemmed, so
+    # "tracker" is dropped against a subtitle that says "trackers".
+    out = _dedupe_against("browser,blocker,tracker,vpn", "Acme: Private Browser",
+                          "Ad blocker and trackers")
+    assert out == "vpn"
+
+
+def test_dedupe_keeps_original_when_everything_collides():
+    # An empty keyword field is never handed back — the byte-fit/top-up steps run on
+    # the original instead.
+    assert _dedupe_against("browser,private", "Acme Private Browser", "") == "browser,private"
+
+
+def test_subtitle_repeating_a_title_word_is_a_repair_finding():
+    _data, findings = _validate_aso(
+        {"titleSuffix": "Habit Tracker", "subtitle": "Daily habit streaks", "keywords": "goal"},
+        app_name="Acme")
+    assert any(f.code == "repeats_title" for f in findings)   # "habit" is in the title
+    # A subtitle with no shared word passes.
+    _d2, ok = _validate_aso(
+        {"titleSuffix": "Habit Tracker", "subtitle": "Daily streaks and goals", "keywords": "routine"},
+        app_name="Acme")
+    assert not any(f.code == "repeats_title" for f in ok)
+
+
 # ---- The spur inside the graph --------------------------------------------
 
 class StubEngine:
@@ -239,7 +265,10 @@ def test_writer_overrides_exactly_the_three_ranked_fields():
     assert engine.seen == DESC                       # Agent-1's description is the input
     assert listing["name"] == "Acme: Private Browser"
     assert listing["subtitle"] == "Ad blocker and VPN"
-    assert listing["keywords"] == "blocker,vpn,tracker"
+    # "blocker" and "vpn" are dropped: both are already in the subtitle, and Apple
+    # indexes name+subtitle+keywords together, so repeating them wastes a slot.
+    # "tracker" (a description feature) is the only word not already covered.
+    assert listing["keywords"] == "tracker"
     # Everything else is still Agent-1's.
     assert listing["description"] == DESC
     assert listing["promotionalText"] == "Try it."

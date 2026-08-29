@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """ONE COMMAND: app description in -> SERP-verified ranked keyword table out.
 
+  python tools/aso_rank.py --app "Strava"                                    # analyze a live app by name
   python tools/aso_rank.py --desc "A private browser with AI that blocks ads"
   python tools/aso_rank.py --desc-file concept.txt
   echo "your description" | python tools/aso_rank.py
@@ -15,12 +16,50 @@ reimplemented here; the file is argument parsing and a table.
 """
 import argparse
 import asyncio
+import json
 import os
+import re
 import sys
+import time
+import urllib.parse
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from asc_pipeline.generation.aso_keywords import AsoEngine  # noqa: E402
+
+
+def resolve_app(name: str, cc: str) -> tuple[str, str]:
+    """App name -> (its App Store name, its store description). Lets the CLI take an
+    app the same way the user thinks of it — by name."""
+    u = ("https://itunes.apple.com/search?media=software&entity=software"
+         f"&country={cc}&limit=1&term=" + urllib.parse.quote(name))
+    req = urllib.request.Request(u, headers={"User-Agent":
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126 Safari/537.36"})
+    for i in range(3):                                    # iTunes 403-throttles bursts
+        try:
+            res = json.loads(urllib.request.urlopen(req, timeout=20).read()).get("results", [])
+            break
+        except Exception as e:                            # noqa: BLE001
+            if i == 2:
+                raise SystemExit(f"iTunes lookup failed for '{name}': {e}")
+            time.sleep(1.5 * (i + 1))
+    if not res:
+        raise SystemExit(f"no app found for '{name}' in {cc.upper()}")
+    return res[0].get("trackName", name), res[0].get("description", "")
+
+
+def name_seeds(track: str) -> list[str]:
+    """The curated keyword words in an App Store NAME, minus the brand. Names are
+    'Brand: positioning copy' — 'Strava: Run, Bike, Walk' -> ['run','bike','walk'].
+    These are what the publisher chose to rank on, so they beat seeds mined from the
+    marketing-fluff description ('join millions', 'apple watch')."""
+    tail = re.sub(r"^[^:\-–—|]+[:\-–—|]", "", track)     # drop the brand head
+    if tail == track:                                    # brand-only name, no copy to mine
+        return []                                        # -> caller falls back to the desc seeder
+    toks = [t for t in re.findall(r"[a-z][a-z']{2,}", tail.lower())
+            if t not in {"and", "the", "for", "your", "with", "app"}]
+    return list(dict.fromkeys(toks))
 
 
 def _llm_client():
@@ -62,6 +101,7 @@ async def _run(desc: str, seeds: list[str], cc: str, cap: int, use_llm: bool,
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--app", default="", help="analyze a live App Store app by NAME (pulls its description)")
     ap.add_argument("--desc", default="", help="app description text")
     ap.add_argument("--desc-file", default="", help="path to a file with the description")
     ap.add_argument("--seeds", default="", help="comma-separated seeds; skips seed derivation")
@@ -73,11 +113,19 @@ def main():
     ap.add_argument("--no-cache", action="store_true", help="ignore the on-disk harvest cache")
     a = ap.parse_args()
 
-    desc = (a.desc or (open(a.desc_file).read() if a.desc_file else "") or sys.stdin.read()).strip()
-    if not desc:
-        print('give a description: --desc "..."  |  --desc-file f.txt  |  piped stdin')
-        return
     seeds = [s.strip() for s in a.seeds.split(",") if s.strip()]
+    if a.app:
+        track, desc = resolve_app(a.app, a.country)
+        print(f"app     : {track}")
+        # Seed from the NAME's curated words, not the fluff-heavy description. Only
+        # fall back to the description seeder if the name has no usable words.
+        seeds = seeds or name_seeds(track)
+        desc = desc.strip() or track
+    else:
+        desc = (a.desc or (open(a.desc_file).read() if a.desc_file else "") or sys.stdin.read()).strip()
+    if not desc and not seeds:
+        print('give input: --app "Strava"  |  --desc "..."  |  --desc-file f.txt  |  piped stdin')
+        return
 
     seeds, rows = asyncio.run(_run(desc, seeds, a.country, a.cap, a.llm, a.concurrency, a.no_cache))
     if not seeds:

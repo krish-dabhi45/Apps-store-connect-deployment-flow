@@ -48,9 +48,11 @@ def test_sku_defaults_to_bundle_id_when_omitted():
     assert _input().app.sku == "com.acme.pro"
 
 
-def test_explicit_sku_is_kept():
+def test_explicit_sku_is_overridden_by_bundle_id():
+    """SKU is forced equal to the bundle id; any provided value is discarded so
+    the two can never drift apart."""
     pi = _input(app={**_BASE["app"], "sku": "ACME-PRO-01"})
-    assert pi.app.sku == "ACME-PRO-01"
+    assert pi.app.sku == "com.acme.pro"
 
 
 # ---- disclosure wording ---------------------------------------------------

@@ -9,6 +9,8 @@ apple_storage_state.json
 metadata.json
 output/
 runs/
+uploads/
+
 
 # Python
 __pycache__/

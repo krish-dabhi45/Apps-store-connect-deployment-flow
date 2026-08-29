@@ -584,6 +584,22 @@ button.add:hover {
   border-color: var(--primary);
 }
 
+/* ── Screenshot upload ── */
+.s-up { display: flex; align-items: center; gap: 10px; margin: 4px 0; flex-wrap: wrap; }
+.s-pick {
+  display: inline-block;
+  background: var(--primary-10);
+  border: 1px dashed var(--primary-20);
+  color: var(--primary);
+  border-radius: var(--r-input);
+  cursor: pointer;
+  padding: 5px 16px;
+  font: 500 13px var(--font);
+  transition: all 0.3s;
+}
+.s-pick:hover { background: var(--primary-20); border-color: var(--primary); }
+.s-status { font-size: 12px; }
+
 /* ── Button row (import/export) ── */
 .btnrow { display: flex; gap: 10px; }
 .btnrow button {

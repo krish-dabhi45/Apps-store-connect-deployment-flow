@@ -469,7 +469,7 @@ halt/failure · `5` other error.
 
 What happens, in order:
 
-1. **Input Validator** — hard-blocks on missing legal / unconfirmed DSA declarations, before any LLM call costs money.
+1. **Input Validator** — fills fleet defaults for every omitted key (see the `input.json` contract in `raw_input.py`), then hard-blocks on an *explicit* unconfirmed DSA declaration or a subscription missing its Terms/Privacy URL, before any LLM call costs money.
 2. **Manufacture ∥ Provision app (concurrent)** — manufacture runs Agent-1 Content and Agent-2 Privacy plus the deterministic Field Normalizer, each validated and repaired on failure, and continues Agent-1's branch into Agent-4 (ASO keyword harvest, live App Store) and Agent-4a (ASO writer); at the same time `ensure_app` finds the app by `bundle_id` and, if it does not exist, registers the bundle ID (REST) and creates the app on the Iris backend, then reads it back on REST. The two share no data, so provisioning hides under LLM latency — for an existing app it is a single overlapped GET. The resolved app id is seeded into the job so the deploy phase skips its own lookup.
 3. **Deploy shaping** — splits fields across three ASC resources (AppInfoLocalization / AppStoreVersionLocalization / AppStoreVersion); `bundle_id` and SKU pass through untouched.
 4. **Deploy phases** — VALIDATE → PUSH-API (JWT, reconcile; uses the pre-resolved app id) → PUSH-SESSION (Iris), each durable and resumable.

@@ -14,6 +14,7 @@ Run from the repo root:
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -278,6 +279,21 @@ async def api_submit(body: SubmitBody):
                             status_code=422)
     pi = PipelineInput.model_validate(body.input)
 
+    # 1b. Refuse a second concurrent deploy of the same app+version. Two `run`
+    #     processes racing on one bundle is how the App-ID 409 (both trying to
+    #     create/push) happens. Only covers runs this server launched and still
+    #     tracks — enough for the real case (a second browser tab / double-click).
+    for r in RUNS.values():
+        p = r.get("proc")
+        if (p is not None and p.poll() is None
+                and r.get("bundle_id") == pi.app.bundle_id
+                and r.get("version") == pi.app.version_string):
+            return JSONResponse({"ok": False, "stage": "duplicate", "errors": [
+                {"field": "", "message":
+                 f"a deploy for {pi.app.bundle_id} v{pi.app.version_string} is already "
+                 f"running (run {r['run_id']}). Wait for it to finish or stop it first."}]},
+                status_code=409)
+
     # 2. Ask App Store Connect where this app/version already is (JWT API).
     #    Dry runs never contact Apple, so they skip the check too.
     asc_info = None
@@ -314,6 +330,19 @@ async def api_submit(body: SubmitBody):
     cmd = [sys.executable, "-m", "asc_pipeline", "run",
            "--input", str(input_path)] + MODE_FLAGS[body.mode]
     env = os.environ.copy()
+    # Make the CURRENT .env file authoritative for the child. The pipeline's
+    # load_config calls load_dotenv WITHOUT override, so a value this long-lived
+    # server read earlier is frozen in its os.environ and would win over a later
+    # direct edit to .env — the child, inheriting that snapshot, would silently run
+    # STALE config (e.g. an old LLM_REQUEST_TIMEOUT after you changed it in the
+    # file). Overlaying the file's current values on the child's env fixes that
+    # without mutating the server's own environ. NVIDIA_API_KEYS is exempt from
+    # correctness worry: load_config re-reads it raw from the file if mangled.
+    try:
+        from dotenv import dotenv_values
+        env.update({k: v for k, v in dotenv_values(ENV_PATH).items() if v is not None})
+    except ImportError:
+        pass
     env["PYTHONPATH"] = PKG_ROOT + (os.pathsep + env["PYTHONPATH"]
                                     if env.get("PYTHONPATH") else "")
     # A dashboard run is headless and detached (stdin closed). Forbid the child's
@@ -477,15 +506,94 @@ async def api_write_config(body: ConfigBody, request: Request):
             "message": "Configuration saved. Applies to the next run you launch."}
 
 
+UPLOADS_DIR = CWD / "uploads"
+
+# Accept only real images, decided by the file's own magic bytes — never by the
+# client-supplied name, which is used only as a response label and never for the
+# on-disk path (so "../.env" and friends can't traverse anywhere).
+_IMG_SIGS = ((b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"))
+_MAX_UPLOAD_BYTES = 25 * 1024 * 1024   # 25 MB per file — generous for an App Store shot
+_MAX_UPLOAD_FILES = 20                 # per request — Apple caps a display type at 10
+_MAX_UPLOAD_TOTAL = 200 * 1024 * 1024  # 200 MB per request — bounds a disk-fill attempt
+
+
+class ScreenshotItem(BaseModel):
+    name: str = ""
+    b64: str
+
+
+class ScreenshotsBody(BaseModel):
+    items: list[ScreenshotItem]
+
+
+def _image_ext(raw: bytes) -> str | None:
+    for sig, ext in _IMG_SIGS:
+        if raw.startswith(sig):
+            return ext
+    return None
+
+
+@app.post("/api/screenshots")
+async def api_screenshots(body: ScreenshotsBody, request: Request):
+    """Save browser-uploaded screenshots to disk and return their absolute paths.
+    Lets an operator pick images from their own machine instead of typing a
+    server-side file path. The deploy phase reads exactly these paths (open()),
+    so nothing downstream changes. The on-disk name is generated here.
+
+    Same-machine only: this writes files to the server's disk, so a network
+    caller must not be able to fill it. Count/total caps bound each request too."""
+    if not _is_local(request):
+        return JSONResponse({"ok": False, "message":
+            "Screenshot upload is only allowed from the machine running the "
+            "dashboard."}, status_code=403)
+    if len(body.items) > _MAX_UPLOAD_FILES:
+        return JSONResponse({"ok": False, "message":
+            f"too many files in one request ({len(body.items)} > {_MAX_UPLOAD_FILES})"},
+            status_code=422)
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    saved, errors, total = [], [], 0
+    for it in body.items:
+        try:
+            raw = base64.b64decode(it.b64, validate=True)
+        except Exception:
+            errors.append({"name": it.name, "message": "not valid base64"})
+            continue
+        if len(raw) > _MAX_UPLOAD_BYTES:
+            errors.append({"name": it.name,
+                           "message": f"too large ({len(raw) // 1024 // 1024} MB > 25 MB)"})
+            continue
+        total += len(raw)
+        if total > _MAX_UPLOAD_TOTAL:
+            errors.append({"name": it.name, "message":
+                           "request exceeds the 200 MB total upload limit"})
+            break
+        ext = _image_ext(raw)
+        if ext is None:
+            errors.append({"name": it.name, "message": "not a PNG or JPEG image"})
+            continue
+        path = (UPLOADS_DIR / f"{uuid.uuid4().hex}{ext}").resolve()
+        path.write_bytes(raw)
+        saved.append({"name": it.name or path.name, "path": str(path)})
+    return {"ok": not errors, "files": saved, "errors": errors}
+
+
 class SessionBody(BaseModel):
     cookie: str
 
 
 @app.post("/api/session")
-async def api_session(body: SessionBody):
+async def api_session(body: SessionBody, request: Request):
     """Save an App Store Connect web session from a pasted Cookie header — the
     dashboard equivalent of the CLI's interactive cookie paste, so creating a
-    brand-new app no longer needs a terminal on the server host."""
+    brand-new app no longer needs a terminal on the server host.
+
+    Same-machine only: the cookie header is live ASC auth material and it is
+    written to the server's session file, so a network caller must not be able to
+    plant or replace it."""
+    if not _is_local(request):
+        return JSONResponse({"ok": False, "message":
+            "Saving an ASC session is only allowed from the machine running the "
+            "dashboard."}, status_code=403)
     header = body.cookie.strip()
     if not header:
         return JSONResponse({"ok": False, "message": "empty Cookie header"}, status_code=422)

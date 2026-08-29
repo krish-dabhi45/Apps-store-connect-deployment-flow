@@ -146,13 +146,18 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
         # Create + price real IAPs and subscriptions. Idempotent: find-by-productId
         # first, and skip pricing when a price already exists, so a resume never
         # double-creates. Verified flows: IAP = create -> price schedule;
-        # subscription = group -> subscription -> availability -> UPFRONT price.
+        # subscription = group (+ group localization) -> subscription ->
+        # availability -> UPFRONT price -> localization -> review screenshot.
+        # The last two are not optional polish: without them Apple keeps the
+        # subscription in MISSING_METADATA, where it cannot be added to a review
+        # submission at all.
         prods = plan.get("products") or {}
         iaps = prods.get("in_app_purchases") or []
         subs = prods.get("subscriptions") or []
         if not (iaps or subs):
             return
         base = prods.get("base_territory") or "USA"
+        locale = next(iter(plan.get("version_localizations") or {}), "en-US")
 
         async def one_iap(p: dict) -> None:
             iap_id = await client.find_in_app_purchase(app_id, p["product_id"]) \
@@ -168,6 +173,9 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
             group_id = await client.find_subscription_group(app_id, prods["subscription_group"]) \
                 or await client.create_subscription_group(app_id, prods["subscription_group"])
             all_terr = await client.all_territory_ids()
+            await client.upsert_subscription_group_localization(
+                group_id, locale,
+                prods.get("subscription_group_name") or prods["subscription_group"])
 
             async def one_sub(p: dict) -> None:
                 sub_id = await client.find_subscription(group_id, p["product_id"]) \
@@ -180,6 +188,18 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
                     if not pp:
                         raise RetriableError(f"no {base} subscription price point for {p['price']!r} ({p['product_id']})")
                     await client.create_subscription_price(sub_id, pp, "UPFRONT")
+                await client.upsert_subscription_localization(
+                    sub_id, locale, p.get("display_name") or p["name"], p.get("description", ""))
+                # The premium/paywall screenshot App Review sees. Missing input is a
+                # warning, not a failure — the deploy still lands everything else and
+                # the submit preflight names the exact product that stays unsubmittable.
+                shot = p.get("review_screenshot")
+                if shot:
+                    await client.upload_subscription_review_screenshot(sub_id, shot)
+                else:
+                    log.warning("no products.subscriptions[].review_screenshot for %s — "
+                                "Apple keeps it MISSING_METADATA and it cannot be added "
+                                "to the review submission", p["product_id"])
 
             tasks += [one_sub(p) for p in subs]
         await asyncio.gather(*tasks)
