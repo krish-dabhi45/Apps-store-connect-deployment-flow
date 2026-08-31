@@ -7,13 +7,33 @@ rewinding through the idempotent phases and preserving the resolved app_id.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
 import tempfile
 
+import asc_pipeline.__main__ as cli
 from asc_pipeline.execution.jobs import JobStore, Phase, Status
-from asc_pipeline.orchestrator import _deploy_job_id, deploy_stage
+from asc_pipeline.orchestrator import _deploy_job_id, deploy_stage, resume_deploy
+
+_VALID_INPUT = {
+    "app": {"bundle_id": "com.acme.photo", "sku": "S1", "primary_category": "PHOTO_AND_VIDEO",
+            "version_string": "1.0.0", "copyright": "2026 Acme", "primary_locale": "en-US"},
+    "concept": {"pitch": "A fast photo editor."},
+    "legal": {"uses_non_exempt_encryption": False,
+              "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+              "dsa_trader_status_confirmed": True},
+}
+_STORED_SUBMISSION = {"bundle_id": "com.acme.photo", "sku": "S1", "versionString": "1.0.0",
+                      "copyright": "2026 Acme", "listings": []}
+
+
+def _write_input(d):
+    p = tempfile.mktemp(suffix=".json")
+    with open(p, "w") as f:
+        json.dump(d, f)
+    return p
 
 
 def _halted_store():
@@ -84,6 +104,101 @@ def test_resume_of_failed_job_reenters():
         assert job.status is Status.DONE
     finally:
         os.unlink(db)
+
+
+def test_resume_deploy_continues_from_halted_phase():
+    """resume_deploy (what `asc-pipeline resume` calls) must re-enter at the phase
+    the job halted at — NOT rewind to the first phase — so already-done phases are
+    not repeated."""
+    store, jid, plan, bundle, db = _halted_store()   # halted at PUSH_SESSION
+    try:
+        ran = []
+
+        async def ok(job):
+            ran.append(job.phase.value)
+
+        handlers = {p: ok for p in (Phase.VALIDATE, Phase.PUSH_API, Phase.PUSH_SESSION)}
+        job = asyncio.run(resume_deploy(jid, store, handlers, 3))
+        assert ran == ["PUSH_SESSION"]   # VALIDATE + PUSH_API skipped
+        assert job.status is Status.DONE and job.phase is Phase.DONE
+    finally:
+        os.unlink(db)
+
+
+def test_resume_deploy_unsticks_failed_at_its_phase():
+    """A retry-exhausted (FAILED) job resumes at its own phase, not the start."""
+    store, jid, plan, bundle, db = _halted_store()
+    try:
+        j = store.get(jid)
+        j.phase, j.status, j.attempt_count = Phase.PUSH_API, Status.FAILED, 3
+        store.save(j)
+        ran = []
+
+        async def ok(job):
+            ran.append(job.phase.value)
+
+        handlers = {p: ok for p in (Phase.VALIDATE, Phase.PUSH_API, Phase.PUSH_SESSION)}
+        job = asyncio.run(resume_deploy(jid, store, handlers, 3))
+        assert ran == ["PUSH_API", "PUSH_SESSION"]   # re-entered at PUSH_API, VALIDATE skipped
+        assert job.status is Status.DONE
+    finally:
+        os.unlink(db)
+
+
+def test_reshape_for_resume_builds_plan_from_input_plus_stored_content(monkeypatch):
+    """resume --input re-shapes the plan from corrected input + the ALREADY stored
+    manufactured content, no LLM. Product ids etc. come from the new input."""
+    monkeypatch.setattr(cli, "_load_submission", lambda b, v: dict(_STORED_SUBMISSION))
+    inp = dict(_VALID_INPUT)
+    inp["products"] = {"base_territory": "USA", "subscription_group": "Pro",
+                       "subscriptions": [{"name": "Pro Monthly",
+                                          "product_id": "com.acme.photo.pro.monthly",
+                                          "period": "ONE_MONTH", "price": "4.99"}]}
+    inp["monetization"] = {"subscription_plans": ["Monthly"],
+                           "terms_url": "https://acme.example/terms",
+                           "privacy_url": "https://acme.example/privacy"}
+    path = _write_input(inp)
+    try:
+        plan = cli._reshape_for_resume(path, "com.acme.photo",
+                                       {"version": {"versionString": "1.0.0"}, "platform": "IOS"})
+        assert plan is not None
+        assert plan["bundle_id"] == "com.acme.photo"
+        # the corrected product id made it into the plan (deterministic, no LLM)
+        subs = plan["products"]["subscriptions"]
+        assert subs[0]["product_id"] == "com.acme.photo.pro.monthly"
+    finally:
+        os.unlink(path)
+
+
+def test_reshape_rejects_different_app_version_or_platform(monkeypatch):
+    monkeypatch.setattr(cli, "_load_submission", lambda b, v: dict(_STORED_SUBMISSION))
+    path = _write_input(_VALID_INPUT)   # version 1.0.0, platform IOS (default)
+    try:
+        # matching bundle+version+platform -> accepted
+        ok = cli._reshape_for_resume(path, "com.acme.photo",
+                                     {"version": {"versionString": "1.0.0"}, "platform": "IOS"})
+        assert ok is not None
+        # different version -> refuse
+        assert cli._reshape_for_resume(path, "com.acme.photo",
+                                       {"version": {"versionString": "2.0.0"}, "platform": "IOS"}) is None
+        # different bundle -> refuse
+        assert cli._reshape_for_resume(path, "com.other.app",
+                                       {"version": {"versionString": "1.0.0"}, "platform": "IOS"}) is None
+        # different platform -> refuse (job id is bundle:version:platform)
+        assert cli._reshape_for_resume(path, "com.acme.photo",
+                                       {"version": {"versionString": "1.0.0"}, "platform": "MAC_OS"}) is None
+    finally:
+        os.unlink(path)
+
+
+def test_reshape_errors_when_stored_content_missing(monkeypatch):
+    monkeypatch.setattr(cli, "_load_submission", lambda b, v: None)   # content gone
+    path = _write_input(_VALID_INPUT)
+    try:
+        assert cli._reshape_for_resume(path, "com.acme.photo",
+                                       {"version": {"versionString": "1.0.0"}, "platform": "IOS"}) is None
+    finally:
+        os.unlink(path)
 
 
 def test_cli_resume_subcommand_is_wired():

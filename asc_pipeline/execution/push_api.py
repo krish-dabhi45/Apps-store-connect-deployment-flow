@@ -12,10 +12,51 @@ import logging
 from decimal import Decimal
 
 from ..halt import HaltForHuman, RetriableError
-from .asc_client import AscClient
+from .asc_client import AscApiError, AscClient
 from .jobs import Job
 
 log = logging.getLogger(__name__)
+
+
+def _product_taken_halt(product_id: str, cause: Exception) -> HaltForHuman:
+    return HaltForHuman(
+        f"product ID {product_id!r} is already registered in your App Store "
+        f"Connect account but not in THIS app, so it cannot be created or reused "
+        f"here. Apple reserves product IDs permanently and account-wide — a "
+        f"deleted product keeps its ID, and an ID used by another app is never "
+        f"available elsewhere. Resuming reuses this same id and will hit the "
+        f"identical error. Fix: set a new, never-used product_id in the input and "
+        f"run a fresh deploy from the form (not resume).")
+
+
+async def _find_or_create(*, product_id: str, find, create):
+    """Idempotent get-or-create for a product (IAP or subscription), robust to
+    every 'already used' scenario, not one error string:
+
+      - exists in THIS app (any group)  -> `find` returns it, reuse it.
+      - not there yet                    -> `create` makes it.
+      - a concurrent run just made it    -> create 409s, the re-`find` locates it.
+      - taken in ANOTHER app / by a
+        deleted product                  -> create 409s AND re-`find` still misses
+                                            (Apple won't let this app have it) ->
+                                            HaltForHuman with the one real fix.
+
+    Any create error that is NOT a 409 conflict is a different failure and is left
+    to propagate as the retriable AscApiError it is. Detection keys on the 409
+    status of a create (a create returning Conflict == the id is taken), so it
+    does not depend on Apple's exact wording."""
+    found = await find()
+    if found:
+        return found
+    try:
+        return await create()
+    except AscApiError as e:
+        if e.status != 409:
+            raise
+        found = await find()          # race, or confirm the collision
+        if found:
+            return found
+        raise _product_taken_halt(product_id, e) from e
 
 
 async def push_api_handler(job: Job, client: AscClient) -> None:
@@ -160,8 +201,11 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
         locale = next(iter(plan.get("version_localizations") or {}), "en-US")
 
         async def one_iap(p: dict) -> None:
-            iap_id = await client.find_in_app_purchase(app_id, p["product_id"]) \
-                or await client.create_in_app_purchase(app_id, p["name"], p["product_id"], p["type"])
+            iap_id = await _find_or_create(
+                product_id=p["product_id"],
+                find=lambda: client.find_in_app_purchase(app_id, p["product_id"]),
+                create=lambda: client.create_in_app_purchase(
+                    app_id, p["name"], p["product_id"], p["type"]))
             if not await client.iap_has_price(iap_id):
                 pp = await client.resolve_iap_price_point_id(iap_id, base, p["price"])
                 if not pp:
@@ -178,8 +222,11 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
                 prods.get("subscription_group_name") or prods["subscription_group"])
 
             async def one_sub(p: dict) -> None:
-                sub_id = await client.find_subscription(group_id, p["product_id"]) \
-                    or await client.create_subscription(group_id, p["name"], p["product_id"], p["period"])
+                sub_id = await _find_or_create(
+                    product_id=p["product_id"],
+                    find=lambda: client.find_subscription_in_app(app_id, p["product_id"]),
+                    create=lambda: client.create_subscription(
+                        group_id, p["name"], p["product_id"], p["period"]))
                 # Availability (enables the UPFRONT plan) must exist before pricing.
                 if not await client.subscription_has_availability(sub_id):
                     await client.create_subscription_availability(sub_id, all_terr)

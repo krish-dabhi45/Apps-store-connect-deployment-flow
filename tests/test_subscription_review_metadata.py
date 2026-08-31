@@ -100,6 +100,7 @@ class _FakeClient:
     async def all_territory_ids(self): return ["USA"]
     async def find_subscription_group(self, app_id, ref): return "grp-1"
     async def find_subscription(self, group_id, pid): return f"sub-{pid}"
+    async def find_subscription_in_app(self, app_id, pid): return f"sub-{pid}"
     async def subscription_has_availability(self, sub_id): return True
     async def subscription_has_price(self, sub_id): return True
 

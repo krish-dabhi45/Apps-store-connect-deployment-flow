@@ -71,6 +71,7 @@ from .orchestrator import (
     deploy_stage,
     ensure_app_stage,
     resolve_iris_for_run,
+    resume_deploy,
     job_succeeded,
     build_aso_engine,
     manufacture_stage,
@@ -342,29 +343,101 @@ async def _run(cfg: Config, input_path: str, dry_run: bool,
     return EXIT_OK
 
 
-async def _resume(cfg: Config, job_id: str, submit: bool, wait: bool) -> int:
-    """Continue a halted/failed deploy job from its stored state — no
-    re-manufacture. The job row already holds the shaped plan, bundle id, and any
-    resolved app_id, so this just feeds them back through deploy_stage, which
-    rewinds to the first phase and re-runs the idempotent phase handlers."""
+def _load_submission(bundle_id: str, version: str) -> dict | None:
+    """The manufactured content (listings + ASO) a prior run stored, read back so
+    resume --input can re-shape the plan with corrected input WITHOUT re-running
+    the LLM. Same path _store_submission writes."""
+    p = APP_HOME / "output" / f"{bundle_id}-{version}.json"
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _reshape_for_resume(input_path: str, bundle_id: str, stored_plan: dict) -> dict | None:
+    """Build a fresh plan from corrected input + the ALREADY-manufactured content,
+    for `resume --input`. The generated copy (name/subtitle/keywords/description)
+    is reused as-is; only the deterministic fields the operator can fix — product
+    ids, prices, screenshots, review contact, URLs, availability, release — are
+    taken from the new input. No LLM call. Returns None (and logs why) if the
+    input is blocked, targets a different app/version, or the stored content is
+    gone."""
+    try:
+        pi, _coverage = load_input(input_path)
+    except InputBlocked as e:
+        for f in e.findings:
+            log.error("INPUT BLOCKED %s: %s", f.field, f.message)
+        return None
+    except ConsoleImportError as e:
+        for p in e.problems:
+            log.error("CONSOLE IMPORT BLOCKED: %s", p)
+        return None
+    # bundle + version + platform are exactly the job id (deploy:bundle:ver:plat),
+    # so all three must match or the reshaped plan would target a different job.
+    version = (stored_plan.get("version") or {}).get("versionString")
+    platform = stored_plan.get("platform")
+    if (pi.app.bundle_id != bundle_id or pi.app.version_string != version
+            or pi.app.platform != platform):
+        log.error("resume --input must be the SAME app, version and platform as "
+                  "the job (%s v%s %s); the input is %s v%s %s. A different target "
+                  "is a fresh deploy, not a resume.", bundle_id, version, platform,
+                  pi.app.bundle_id, pi.app.version_string, pi.app.platform)
+        return None
+    submission = _load_submission(bundle_id, version)
+    if submission is None:
+        log.error("no stored manufactured content at output/%s-%s.json — resume "
+                  "--input patches new input onto the existing generated copy, but "
+                  "that copy is gone. Run a full deploy from the form to regenerate.",
+                  bundle_id, version)
+        return None
+    log.info("resume --input: re-shaped plan from corrected input + stored content "
+             "(no re-manufacture)")
+    return shape_stage(submission, pi)
+
+
+async def _resume(cfg: Config, job_id: str, submit: bool, wait: bool,
+                  input_path: str | None = None) -> int:
+    """Continue a halted/failed deploy job.
+
+    Without --input: resume FROM the phase it stopped at, using the stored plan
+    unchanged (no re-manufacture, earlier phases not repeated).
+
+    With --input: re-shape the plan from the corrected input plus the already-
+    manufactured content, then rewind and re-run every phase so the fix lands
+    wherever it belongs — this is how a missing/wrong field (a taken product id, a
+    missing screenshot, an empty contact) is filled in and the deploy completed,
+    without re-running the LLM or starting a brand-new deployment."""
     cfg.validate_runtime()
     store = JobStore(cfg.job_db_path)
     job = store.get(job_id)
     if job is None:
         log.error("no job %s", job_id)
         return EXIT_ERROR
-    plan = job.payload.get("plan")
+    stored_plan = job.payload.get("plan")
     bundle_id = job.payload.get("bundle_id")
-    if not plan or not bundle_id:
+    if not stored_plan or not bundle_id:
         log.error("job %s has no stored plan to resume (payload missing plan/bundle_id)", job_id)
         return EXIT_ERROR
 
+    reshaped_plan = None
+    if input_path:
+        reshaped_plan = _reshape_for_resume(input_path, bundle_id, stored_plan)
+        if reshaped_plan is None:
+            return EXIT_INPUT
+
     asc = build_asc_client(cfg)
     session = SessionAuth(cfg.apple_id, session_state_path(cfg))
+    handlers = build_handlers(asc, session)
     try:
-        job = await deploy_stage(plan, bundle_id, store, build_handlers(asc, session),
-                                 cfg.deploy_max_attempts_per_phase,
-                                 job_id=job_id, app_id=job.payload.get("app_id"))
+        if reshaped_plan is not None:
+            # deploy_stage + _prime_resume: overlay the new plan and rewind, so the
+            # corrected fields re-apply through every idempotent phase.
+            job = await deploy_stage(reshaped_plan, bundle_id, store, handlers,
+                                     cfg.deploy_max_attempts_per_phase,
+                                     job_id=job_id, app_id=job.payload.get("app_id"))
+        else:
+            job = await resume_deploy(job_id, store, handlers,
+                                      cfg.deploy_max_attempts_per_phase)
     finally:
         await asc.aclose()
 
@@ -488,6 +561,10 @@ def main(argv: list[str] | None = None) -> int:
 
     p_res = sub.add_parser("resume", help="continue a halted deploy job from its stored state")
     p_res.add_argument("--job", required=True)
+    p_res.add_argument("--input",
+                       help="corrected input.json to patch onto the stored plan "
+                            "(same app+version) — fixes missing/wrong fields and "
+                            "re-runs every phase, without re-manufacturing")
     p_res.add_argument("--submit", action="store_true",
                        help="on success, also create the review submission")
     p_res.add_argument("--wait", action="store_true",
@@ -527,7 +604,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_run(cfg, args.input, args.dry_run,
                                 submit=args.submit, wait=args.wait))
     if args.cmd == "resume":
-        return asyncio.run(_resume(cfg, args.job, submit=args.submit, wait=args.wait))
+        return asyncio.run(_resume(cfg, args.job, submit=args.submit, wait=args.wait,
+                                   input_path=args.input))
     if args.cmd == "submit":
         return asyncio.run(_submit(cfg, args.job, args.wait))
     if args.cmd == "validate-input":

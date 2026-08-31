@@ -452,7 +452,7 @@ $("#btn-deploy").onclick = async () => {
       `<p class="note">The pipeline is running in the background now. Close this and watch the
         <strong>Deployment run</strong> panel below — it shows each stage as the process reaches it,
         with the live log. Log file: <code>${esc(d.log)}</code></p>`);
-    watchRun(d.run_id);
+    watchRun(d.run_id, $(".actions"));   // deploy launched here -> panel below it
     if (typeof loadHistory === "function") loadHistory();
   } finally {
     btn.disabled = false;
@@ -565,9 +565,14 @@ let submittableRunId = null;   // a finished, deployed-but-not-submitted run
 const DEPLOYED_RE = /deploy ok: job=/;
 const SUBMITTED_RE = /review submission created:|already submitted/;
 
-async function watchRun(runId) {
+async function watchRun(runId, anchor) {
   currentRunId = runId;
-  $("#run-panel").classList.remove("hidden");
+  const panel = $("#run-panel");
+  // Show the live panel directly under the section it was launched from: after
+  // the deploy action for a deploy, after the resume section for a resume, after
+  // history when reopened there.
+  if (anchor && anchor.parentNode) anchor.after(panel);
+  panel.classList.remove("hidden");
   const stopBtn = $("#btn-stop");
   const submitBtn = $("#btn-submit-review");
   if (stopBtn) stopBtn.classList.remove("hidden");
@@ -576,10 +581,13 @@ async function watchRun(runId) {
     const d = await (await fetch(`/api/runs/${runId}`)).json();
     if (!d.ok) return;
     const cls = d.running ? "running" : d.exit_code === 0 ? "done" : "failed";
+    // Resume runs carry a job_id, not bundle_id/version; deploy runs the reverse.
+    const label = d.run.mode === "resume"
+      ? `<code>${esc(d.run.job_id || runId)}</code>`
+      : `<code>${esc(d.run.bundle_id || "?")}</code> v${esc(d.run.version || "?")}`;
     $("#run-status").innerHTML =
-      `<span class="${cls}">● ${d.status}</span> — ` +
-      `<code>${d.run.bundle_id}</code> v${d.run.version} · mode ${d.run.mode}` +
-      ` · pid ${d.run.pid} · started ${d.run.started_at}${fmtElapsed(d.elapsed_s)}`;
+      `<span class="${cls}">● ${esc(d.status)}</span> — ${label} · mode ${esc(d.run.mode || "")}` +
+      ` · pid ${esc(d.run.pid)} · started ${esc(d.run.started_at || "")}${fmtElapsed(d.elapsed_s)}`;
     $("#run-cmd").textContent = `$ ${d.run.cmd || ""}`;
     const log = d.log_tail || "";
     renderStages(log, d.running, d.exit_code);
@@ -960,7 +968,7 @@ async function loadHistory() {
       `<div class="card-sub">${esc(r.run_id)}</div></button>`;
   }).join("") + `</div>`;
   box.querySelectorAll(".card-item").forEach((b) =>
-    (b.onclick = () => watchRun(b.dataset.run)));
+    (b.onclick = () => watchRun(b.dataset.run, $("#sec-history"))));
 }
 
 if ($("#history-list")) {
@@ -999,14 +1007,25 @@ async function loadJobs() {
 async function resumeJob(jobId) {
   const id = (jobId || $("#resume-job-id").value || "").trim();
   if (!id) { banner("Enter a job id to resume, or pick one from the list.", "err"); return; }
+  // Optional corrected input: parse it here so bad JSON is caught before the POST.
+  const raw = ($("#resume-input")?.value || "").trim();
+  let payload = {};
+  if (raw) {
+    try { payload = { input: JSON.parse(raw) }; }
+    catch (e) { banner(`Corrected input is not valid JSON: ${esc(e.message)}`, "err"); return; }
+  }
   const btn = $("#btn-resume");
   if (btn) btn.disabled = true;
   try {
-    const d = await post(`/api/jobs/${encodeURIComponent(id)}/resume`, {});
-    if (!d.ok) { banner(`✗ ${esc(d.message || "Could not resume.")}`, "err"); return; }
+    const d = await post(`/api/jobs/${encodeURIComponent(id)}/resume`, payload);
+    if (!d.ok) {
+      const detail = d.errors ? d.errors.map((e) => `${e.field}: ${e.message}`).join("; ") : d.message;
+      banner(`✗ ${esc(detail || "Could not resume.")}`, "err");
+      return;
+    }
     if (!d.started) { banner(esc(d.message), "ok"); return; }
     banner(`✓ ${esc(d.message)}`, "ok");
-    watchRun(d.run_id);
+    watchRun(d.run_id, $("#sec-resume"));   // resumed here -> panel below it
     loadJobs();
   } finally {
     if (btn) btn.disabled = false;
@@ -1020,6 +1039,22 @@ if ($("#jobs-list")) {
   const rb = $("#btn-resume");
   if (rb) rb.onclick = () => resumeJob();
 }
+
+/* ---------- remembered contact + privacy-policy defaults ----------
+   Pre-fill the operator's saved contact info and privacy-policy URL, but only
+   into fields that are still empty, so a loaded input.json or anything the user
+   already typed always wins. The server re-saves these on every deploy, so the
+   latest values entered become the next default. */
+async function applyDefaults() {
+  let defaults;
+  try { defaults = (await (await fetch("/api/defaults")).json()).defaults || {}; }
+  catch { return; }
+  for (const [df, val] of Object.entries(defaults)) {
+    const el = q(df);
+    if (el && !el.value) el.value = val;
+  }
+}
+applyDefaults();
 
 const submitReviewBtn = $("#btn-submit-review");
 if (submitReviewBtn) {

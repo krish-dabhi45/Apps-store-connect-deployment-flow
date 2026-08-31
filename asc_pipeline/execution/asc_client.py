@@ -719,6 +719,20 @@ class AscClient:
         items = data.get("data", [])
         return items[0]["id"] if items else None
 
+    async def find_subscription_in_app(self, app_id: str, product_id: str) -> str | None:
+        """A subscription's productId is unique per APP, but subscriptions hang off
+        groups and the filter endpoint is group-scoped — so a subscription created
+        in another group of the SAME app is invisible to find_subscription(group).
+        Search every group. Returns the subscription id, or None if the app has no
+        subscription with this productId (it may still exist in another app, which
+        is a collision no lookup here can resolve)."""
+        groups, _ = await self._get_all_optional(f"/v1/apps/{app_id}/subscriptionGroups")
+        for g in groups:
+            sub_id = await self.find_subscription(g["id"], product_id)
+            if sub_id:
+                return sub_id
+        return None
+
     async def create_subscription(self, group_id: str, name: str, product_id: str,
                                   period: str) -> str:
         """POST /v1/subscriptions. period is ONE_WEEK / ONE_MONTH / TWO_MONTHS /

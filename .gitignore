@@ -31,4 +31,5 @@ build/
 *.egg-info/
 
 input.json
+arruler.input.json
 examples/

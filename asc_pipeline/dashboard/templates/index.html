@@ -258,6 +258,9 @@
 <details id="sec-resume" open><summary>Resume a job</summary><div class="grid">
   <p class="wide note">Deploy progress is saved per app+version. A run that halted (expired session, a privacy gate, an ASC error) continues from where it stopped &mdash; no re-manufacture. Enter a job id, or pick one below. Jobs are newest first with the last time each ran.</p>
   <label class="wide">Job id<input id="resume-job-id" placeholder="deploy:mv.caloriestracker.app:1.0.0:IOS" spellcheck="false"><span class="field-msg"></span></label>
+  <label class="wide">Corrected input <small>(optional)</small>
+    <textarea id="resume-input" rows="5" spellcheck="false" placeholder='Paste a corrected input.json (SAME app + version) to fix a missing or wrong field &mdash; a taken product id, a missing screenshot, an empty contact. The generated listing copy is kept; only these fields are re-applied, then every phase re-runs. Leave empty to just continue where it stopped.'></textarea>
+    <span class="field-msg"></span></label>
   <div class="wide btnrow">
     <button type="button" id="btn-resume" class="primary">Resume Job</button>
     <button type="button" id="btn-jobs">Refresh job list</button>

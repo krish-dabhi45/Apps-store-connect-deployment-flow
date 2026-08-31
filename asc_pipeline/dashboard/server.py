@@ -69,6 +69,27 @@ templates = Jinja2Templates(directory=PKG_DIR / "templates")
 # next to each run's input/log files so a server restart still shows history.
 RUNS: dict[str, dict] = {}
 
+
+def _active_run_for_target(*, bundle_id: str | None = None, version: str | None = None,
+                           job_id: str | None = None) -> dict | None:
+    """A still-running launch that targets the SAME deployment, or None. Two
+    processes on one app+version (a deploy and a resume, or two of either) would
+    write the same sqlite job row and race the App-ID/product creates. Deploy runs
+    record bundle_id+version; resume runs record job_id (deploy:bundle:version:
+    platform) — this matches across both shapes so the guard is symmetric."""
+    prefix = f"deploy:{bundle_id}:{version}:" if bundle_id and version else None
+    for r in RUNS.values():
+        p = r.get("proc")
+        if p is None or p.poll() is not None:
+            continue
+        if job_id and r.get("job_id") == job_id:
+            return r
+        if bundle_id and version and (
+                (r.get("bundle_id") == bundle_id and r.get("version") == version)
+                or (r.get("job_id") or "").startswith(prefix)):
+            return r
+    return None
+
 MODE_FLAGS = {
     "deploy": [],                 # deploy, stop at the manual submit gate
     "dry-run": ["--dry-run"],     # manufacture + shape only, no Apple contact
@@ -279,20 +300,23 @@ async def api_submit(body: SubmitBody):
                             status_code=422)
     pi = PipelineInput.model_validate(body.input)
 
-    # 1b. Refuse a second concurrent deploy of the same app+version. Two `run`
-    #     processes racing on one bundle is how the App-ID 409 (both trying to
-    #     create/push) happens. Only covers runs this server launched and still
-    #     tracks — enough for the real case (a second browser tab / double-click).
-    for r in RUNS.values():
-        p = r.get("proc")
-        if (p is not None and p.poll() is None
-                and r.get("bundle_id") == pi.app.bundle_id
-                and r.get("version") == pi.app.version_string):
-            return JSONResponse({"ok": False, "stage": "duplicate", "errors": [
-                {"field": "", "message":
-                 f"a deploy for {pi.app.bundle_id} v{pi.app.version_string} is already "
-                 f"running (run {r['run_id']}). Wait for it to finish or stop it first."}]},
-                status_code=409)
+    # 1a. Remember the operator's contact + privacy-policy URL for the next app.
+    _remember_defaults(body.input)
+
+    # 1b. Refuse a second concurrent launch on the same app+version — another
+    #     deploy OR a resume of the same job. Two processes racing on one bundle is
+    #     how the App-ID / product 409 (both trying to create) happens. Only covers
+    #     runs this server launched and still tracks — enough for the real case (a
+    #     second browser tab / double-click, or a resume kicked off mid-deploy).
+    conflict = _active_run_for_target(bundle_id=pi.app.bundle_id,
+                                      version=pi.app.version_string)
+    if conflict is not None:
+        return JSONResponse({"ok": False, "stage": "duplicate", "errors": [
+            {"field": "", "message":
+             f"a run for {pi.app.bundle_id} v{pi.app.version_string} is already "
+             f"active (run {conflict['run_id']}). Wait for it to finish or stop it "
+             f"first."}]},
+            status_code=409)
 
     # 2. Ask App Store Connect where this app/version already is (JWT API).
     #    Dry runs never contact Apple, so they skip the check too.
@@ -474,6 +498,56 @@ async def api_config():
 
 class ConfigBody(BaseModel):
     values: dict
+
+
+# ---- Operator defaults: contact info + privacy policy URL ------------------
+# The review contact and the privacy-policy URL are the same for every app this
+# operator ships, but they live in each app's input (not in .env, which is
+# credentials/tuning). So they are remembered here: the last non-empty values a
+# deploy supplied are written to defaults.json and pre-filled into the next
+# form. Entering new values on a later deploy overwrites the remembered set.
+DEFAULTS_PATH = CWD / "defaults.json"
+_DEFAULT_MAP = {
+    "review.contact_first_name": ("review", "contact_first_name"),
+    "review.contact_last_name": ("review", "contact_last_name"),
+    "review.contact_email": ("review", "contact_email"),
+    "review.contact_phone": ("review", "contact_phone"),
+    "urls.privacy_policy_url": ("urls", "privacy_policy_url"),
+}
+
+
+def _load_defaults() -> dict:
+    try:
+        d = json.loads(DEFAULTS_PATH.read_text())
+        return {k: v for k, v in d.items() if k in _DEFAULT_MAP and isinstance(v, str)}
+    except (OSError, ValueError):
+        return {}
+
+
+def _remember_defaults(inp: dict) -> None:
+    """Persist the contact + privacy-policy fields this input supplied, so the
+    next form pre-fills them. Only a non-empty value overwrites a stored one, so
+    a deploy that leaves a field blank keeps the previously remembered value."""
+    cur = _load_defaults()
+    changed = False
+    for flat, (sec, key) in _DEFAULT_MAP.items():
+        v = (inp.get(sec) or {}).get(key)
+        if isinstance(v, str) and v.strip():
+            if cur.get(flat) != v.strip():
+                cur[flat] = v.strip()
+                changed = True
+    if changed:
+        try:
+            DEFAULTS_PATH.write_text(json.dumps(cur, indent=2) + "\n")
+        except OSError:
+            pass
+
+
+@app.get("/api/defaults")
+async def api_defaults():
+    """The remembered contact + privacy-policy values, keyed by form data-field
+    so the client can pre-fill directly. Empty object if nothing saved yet."""
+    return {"ok": True, "defaults": _load_defaults()}
 
 
 @app.post("/api/config")
@@ -783,10 +857,19 @@ async def api_jobs():
     return {"ok": True, "jobs": jobs}
 
 
+class ResumeBody(BaseModel):
+    # Optional corrected input.json. When present, resume patches these fields onto
+    # the stored plan (same app+version) and re-runs every phase — no re-manufacture.
+    input: dict | None = None
+
+
 @app.post("/api/jobs/{job_id}/resume")
-async def api_resume_job(job_id: str):
+async def api_resume_job(job_id: str, body: ResumeBody = ResumeBody()):
     """Continue one halted job by id. Verifies the job exists and is resumable,
-    then launches `asc-pipeline resume --job <id>` as a tracked background run."""
+    then launches `asc-pipeline resume --job <id>` as a tracked background run.
+    With a corrected `input`, it is re-validated here and passed as `--input` so
+    the fix (a taken product id, a missing screenshot/field) lands and the deploy
+    completes — without re-generating the listing copy."""
     try:
         cfg = load_config(ENV_PATH)
         cfg.validate_runtime()
@@ -801,28 +884,47 @@ async def api_resume_job(job_id: str):
         return {"ok": True, "started": False,
                 "message": f"job {job_id} is already DONE — nothing to resume."}
 
-    # Refuse a second concurrent run of the same job (double-click / two tabs).
-    for r in RUNS.values():
-        p = r.get("proc")
-        if p is not None and p.poll() is None and r.get("job_id") == job_id:
-            return JSONResponse({"ok": False, "message":
-                f"job {job_id} is already resuming (run {r['run_id']})."},
-                status_code=409)
+    # A corrected input is validated with the SAME gate a deploy uses before it can
+    # reach the pipeline, so the browser can never queue a resume the CLI rejects.
+    input_path = None
+    if body.input is not None:
+        errors = field_errors(body.input)
+        if errors:
+            return JSONResponse({"ok": False, "stage": "validation", "errors": errors},
+                                status_code=422)
+
+    # Refuse a second concurrent run on this job — another resume OR a deploy of
+    # the same app+version (both write this same sqlite row). The job's app+version
+    # come from its stored plan; match across deploy and resume run shapes.
+    plan = job.payload.get("plan") or {}
+    conflict = _active_run_for_target(
+        job_id=job_id, bundle_id=job.payload.get("bundle_id"),
+        version=(plan.get("version") or {}).get("versionString"))
+    if conflict is not None:
+        return JSONResponse({"ok": False, "message":
+            f"a run for job {job_id} is already active (run {conflict['run_id']}). "
+            f"Wait for it to finish or stop it first."}, status_code=409)
 
     run_id = "resume-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     log_path = RUNS_DIR / f"{run_id}.log"
     cmd = [sys.executable, "-m", "asc_pipeline", "resume", "--job", job_id]
+    if body.input is not None:
+        input_path = RUNS_DIR / f"{run_id}-input.json"
+        input_path.write_text(json.dumps(body.input, indent=2, ensure_ascii=False) + "\n")
+        cmd += ["--input", str(input_path)]
     log_f = open(log_path, "w")
     proc = subprocess.Popen(cmd, cwd=str(CWD), env=_child_env(), stdout=log_f,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     meta = {"run_id": run_id, "pid": proc.pid, "mode": "resume", "job_id": job_id,
             "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "started_ts": time.time(), "cmd": " ".join(cmd), "log": str(log_path)}
+            "started_ts": time.time(), "cmd": " ".join(cmd), "log": str(log_path),
+            "input": str(input_path) if input_path else None}
     (RUNS_DIR / f"{run_id}-meta.json").write_text(json.dumps(meta, indent=2))
     RUNS[run_id] = {**meta, "proc": proc}
+    msg = (f"Resuming job {job_id} with corrected input." if input_path
+           else f"Resuming job {job_id}.")
     return {"ok": True, "started": True, "run_id": run_id, "pid": proc.pid,
-            "job_id": job_id, "cmd": " ".join(cmd), "log": str(log_path),
-            "message": f"Resuming job {job_id}."}
+            "job_id": job_id, "cmd": " ".join(cmd), "log": str(log_path), "message": msg}
 
 
 def _pid_alive(pid) -> bool:

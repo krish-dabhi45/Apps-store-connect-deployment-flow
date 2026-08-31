@@ -395,6 +395,34 @@ async def deploy_stage(
     return await run_phases(job_id, store, handlers, max_attempts_per_phase)
 
 
+async def resume_deploy(job_id: str, store: JobStore, handlers: dict[Phase, Handler],
+                        max_attempts_per_phase: int) -> Job:
+    """Continue a halted job FROM the phase it stopped at — the already-completed
+    earlier phases are NOT re-run.
+
+    This is the difference between `resume --job` and a fresh `run` from the form:
+    a `run` re-shapes the plan and rewinds to the first phase (via deploy_stage /
+    _prime_resume) so a metadata change made in the form actually re-applies; a
+    resume trusts the stored plan and only presses on from where the halt was, so
+    fixing the halt cause (an expired session, a privacy gate) and resuming does
+    not repeat the whole PUSH_API metadata push. run_phases already re-enters at
+    job.phase; all this does is clear a halt/failure so it isn't returned as-is."""
+    job = store.get(job_id)
+    if job is None:
+        raise KeyError(f"job {job_id!r} not found")
+    # A HaltForHuman leaves status HALTED; a retry-exhausted phase leaves it
+    # FAILED (which run_phases would return untouched). Clear either so the runner
+    # re-enters — but KEEP job.phase, so it resumes at the halted phase, not the
+    # first one. The halted phase itself re-runs (it never completed); every
+    # handler is idempotent, so that is safe.
+    if job.status in (Status.HALTED, Status.FAILED):
+        job.status = Status.PENDING
+        job.attempt_count = 0
+        job.last_error = None
+        store.save(job)
+    return await run_phases(job_id, store, handlers, max_attempts_per_phase)
+
+
 def _deploy_job_id(bundle_id: str, plan: dict) -> str:
     """Stable job id for one deployment target. Same app + version + platform =>
     same row, so a re-run finds the prior job instead of orphaning it."""
