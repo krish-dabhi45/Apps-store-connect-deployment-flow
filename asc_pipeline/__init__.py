@@ -11,4 +11,4 @@ in that spec nor in fastlane; they come from Apple docs and live in
 validators/limits.py with citations.
 """
 
-__version__ = "0.1.7"
+__version__ = "0.1.8"

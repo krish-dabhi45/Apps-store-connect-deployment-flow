@@ -47,14 +47,19 @@ async def _find_or_create(*, product_id: str, find, create):
     does not depend on Apple's exact wording."""
     found = await find()
     if found:
+        log.info("product %s: skipped create (already exists as %s)", product_id, found)
         return found
     try:
-        return await create()
+        created = await create()
+        log.info("product %s: created (%s)", product_id, created)
+        return created
     except AscApiError as e:
         if e.status != 409:
             raise
         found = await find()          # race, or confirm the collision
         if found:
+            log.info("product %s: created concurrently elsewhere — reusing %s",
+                     product_id, found)
             return found
         raise _product_taken_halt(product_id, e) from e
 
@@ -159,7 +164,9 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
         territory, amount = pp["baseTerritory"], pp["amount"]
         current = await client.current_base_price(app_id, territory)
         if current is not None and Decimal(current) == Decimal(amount):
+            log.info("price: skipped (already %s %s)", amount, territory)
             return
+        log.info("price: updating %s -> %s %s", current, amount, territory)
         point_id = await client.resolve_price_point_id(app_id, territory, amount)
         if not point_id:
             raise RetriableError(f"no {territory} price point matches amount {amount!r}")
@@ -180,7 +187,10 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
             new_flag = False
         _aid, current, current_new = await client.current_availability(app_id)
         if current == desired and current_new == new_flag:
+            log.info("availability: skipped (%d territories unchanged)", len(desired))
             return
+        log.info("availability: updating %d -> %d territories",
+                 len(current or ()), len(desired))
         await client.create_app_availability(app_id, sorted(desired), new_flag)
 
     async def products_branch() -> None:
@@ -206,10 +216,13 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
                 find=lambda: client.find_in_app_purchase(app_id, p["product_id"]),
                 create=lambda: client.create_in_app_purchase(
                     app_id, p["name"], p["product_id"], p["type"]))
-            if not await client.iap_has_price(iap_id):
+            if await client.iap_has_price(iap_id):
+                log.info("product %s: price skipped (already set)", p["product_id"])
+            else:
                 pp = await client.resolve_iap_price_point_id(iap_id, base, p["price"])
                 if not pp:
                     raise RetriableError(f"no {base} IAP price point for {p['price']!r} ({p['product_id']})")
+                log.info("product %s: setting price %s %s", p["product_id"], p["price"], base)
                 await client.create_iap_price_schedule(iap_id, base, pp)
 
         tasks = [one_iap(p) for p in iaps]
@@ -230,10 +243,13 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
                 # Availability (enables the UPFRONT plan) must exist before pricing.
                 if not await client.subscription_has_availability(sub_id):
                     await client.create_subscription_availability(sub_id, all_terr)
-                if not await client.subscription_has_price(sub_id):
+                if await client.subscription_has_price(sub_id):
+                    log.info("product %s: price skipped (already set)", p["product_id"])
+                else:
                     pp = await client.resolve_subscription_price_point_id(sub_id, base, p["price"], "UPFRONT")
                     if not pp:
                         raise RetriableError(f"no {base} subscription price point for {p['price']!r} ({p['product_id']})")
+                    log.info("product %s: setting price %s %s", p["product_id"], p["price"], base)
                     await client.create_subscription_price(sub_id, pp, "UPFRONT")
                 await client.upsert_subscription_localization(
                     sub_id, locale, p.get("display_name") or p["name"], p.get("description", ""))

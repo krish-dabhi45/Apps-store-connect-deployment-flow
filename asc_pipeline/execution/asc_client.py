@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json as _json
+import logging
 import os
 from decimal import Decimal, InvalidOperation
 
@@ -25,7 +26,16 @@ import httpx
 from ..halt import RetriableError
 from .auth.jwt_token import TokenProvider
 
+log = logging.getLogger(__name__)
+
 PROD_BASE = "https://api.appstoreconnect.apple.com"
+
+
+def _short(v, cap: int = 60) -> str:
+    """A loggable rendering of a field value — long strings (a 4000-char
+    description) are elided so reconcile lines stay one line."""
+    s = "null" if v in (None, "") else str(v)
+    return s if len(s) <= cap else s[: cap - 1] + "…"
 
 # Apple-side failures that are transient by nature: retry in-place rather than
 # letting them reach the phase runner, where each one would burn an attempt and
@@ -255,7 +265,12 @@ class AscClient:
             current = await self.get_attributes(resource_type, resource_id)
         diff = {k: v for k, v in desired.items() if norm(current.get(k)) != norm(v)}
         if not diff:
+            log.info("reconcile %s/%s: skipped (all %d fields unchanged)",
+                     resource_type, resource_id, len(desired))
             return "skipped"
+        for k, v in diff.items():
+            log.info("reconcile %s/%s: updating %s: %s -> %s", resource_type,
+                     resource_id, k, _short(current.get(k)), _short(v))
         # The PATCH body IS the read-back. `verify` restores the extra GET for a
         # first live run against real Apple.
         patched = await self.patch_attributes(resource_type, resource_id, diff)

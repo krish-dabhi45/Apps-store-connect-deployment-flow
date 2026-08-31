@@ -12,6 +12,7 @@ creates only the missing ones, then publishes.
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from ..halt import HaltForHuman
 from ..validators import privacy_catalog
@@ -19,6 +20,8 @@ from .auth import chrome_session
 from .auth.session import SessionAuth, SessionAuthUnavailable
 from .iris_client import IrisApiError, IrisClient
 from .jobs import Job
+
+log = logging.getLogger(__name__)
 
 
 async def _push_usages(cookie: str, app_id: str,
@@ -34,18 +37,23 @@ async def _push_usages(cookie: str, app_id: str,
         # old wipe, since create only fills what's missing.
         target = set(records)
         existing = dict(await client.list_data_usages(app_id))  # id -> triple
+        deleted = 0
         for usage_id, triple in existing.items():
             if triple in target:
                 continue
             try:
                 await client.delete_data_usage(usage_id)
+                deleted += 1
             except IrisApiError as e:
                 # Un-deletable tracking record outside the target label: leaving
                 # it only strengthens the published label, so skip, don't halt.
                 if e.status != 409 or "track" not in (e.detail() or "").lower():
                     raise
-        for category_id, purpose_id, protection_id in target - set(existing.values()):
+        missing = target - set(existing.values())
+        for category_id, purpose_id, protection_id in missing:
             await client.create_data_usage(app_id, category_id, purpose_id, protection_id)
+        log.info("privacy: %d records unchanged, %d deleted, %d created",
+                 len(target) - len(missing), deleted, len(missing))
         state_id, _ = await client.data_usage_publish_state(app_id)
         await client.set_data_usage_published(state_id, True)
     finally:

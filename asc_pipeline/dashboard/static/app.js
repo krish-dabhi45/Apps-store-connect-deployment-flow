@@ -518,6 +518,35 @@ function renderStages(log, running, exitCode) {
   }
 }
 
+// The reconcile diff: what the deploy actually changed on App Store Connect vs
+// skipped as already-correct. Sourced from the reconcile/guard log lines, so the
+// operator sees the live diff (esp. on a resume) without reading the raw log.
+const CHANGE_RE = /(?:reconcile [\w]+\/[\w.$-]+: updating .+|price: updating .+|availability: updating .+|product .+: (?:created|setting price|created concurrently).*)$/;
+const SKIP_RE = /(?:reconcile [\w]+\/[\w.$-]+: skipped .+|price: skipped .+|availability: skipped .+|product .+: (?:skipped create|price skipped).*)$/;
+const PRIVACY_SUM_RE = /privacy: \d+ records unchanged, \d+ deleted, \d+ created/;
+
+function renderChanges(log) {
+  const box = $("#run-changes");
+  if (!box) return;
+  const lines = log.split("\n");
+  const changed = [], privacy = [];
+  let skipped = 0;
+  for (const l of lines) {
+    const m = CHANGE_RE.exec(l);
+    if (m) { changed.push(m[0]); continue; }
+    if (SKIP_RE.test(l)) { skipped++; continue; }
+    const p = PRIVACY_SUM_RE.exec(l);
+    if (p) privacy.push(p[0]);
+  }
+  if (!changed.length && !skipped && !privacy.length) { box.className = "hidden"; return; }
+  box.className = "changes";
+  const head = `<strong>Changes on App Store Connect:</strong> ` +
+    `${changed.length} updated · ${skipped} skipped (unchanged)`;
+  const list = [...changed.slice(-20), ...privacy]
+    .map((l) => `<li><code>${esc(l)}</code></li>`).join("");
+  box.innerHTML = head + (list ? `<ul>${list}</ul>` : "");
+}
+
 // Apple's own caps, so an over-long field is visible here rather than at push time.
 const FIELD_CAPS = { name: 30, subtitle: 30, keywords: 100 };
 const ASO_RE = /agent4_aso: (\d+) verified keywords in ([\d.]+)s/;
@@ -591,6 +620,7 @@ async function watchRun(runId, anchor) {
     $("#run-cmd").textContent = `$ ${d.run.cmd || ""}`;
     const log = d.log_tail || "";
     renderStages(log, d.running, d.exit_code);
+    renderChanges(log);
     renderListing(d.listing, log);
     const logEl = $("#run-log");
     const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
@@ -636,7 +666,9 @@ function importInput(o) {
       const r = document.querySelector(`input[name="legal.${name}"][value="${val}"]`);
       if (r) r.checked = true;
     }
-    $("#dsa").checked = !!o.legal.dsa_trader_status_confirmed;
+    // DSA trader status is account-level and defaults to confirmed; an input that
+    // omits the key must stay checked (the model default), not fall to unchecked.
+    $("#dsa").checked = o.legal.dsa_trader_status_confirmed !== false;
   }
   (o.concept?.features || []).forEach((f) =>
     addRow("features", (r) => (r.querySelector("input").value = f)));
@@ -998,10 +1030,18 @@ async function loadJobs() {
       `<span class="card-time">${esc(j.updated_at)}</span></div>` +
       `<div class="card-title"><code>${esc(j.id)}</code></div>` +
       `<div class="card-sub">phase: ${esc(j.phase)}${j.attempt_count ? ` · attempt ${esc(j.attempt_count)}` : ""}` +
-      `${done ? "" : " · click to resume"}</div>${err}</button>`;
+      `${done ? "" : " · click to select"}</div>${err}</button>`;
   }).join("") + `</div>`;
+  // Clicking a card only SELECTS the job (fills the id field) — it never launches.
+  // The operator can then paste corrected input, and only the Resume Job button
+  // starts the run. Launching on card click skipped the corrected-input step.
   box.querySelectorAll(".card-item[data-job]").forEach((b) =>
-    (b.onclick = () => { $("#resume-job-id").value = b.dataset.job; resumeJob(b.dataset.job); }));
+    (b.onclick = () => {
+      $("#resume-job-id").value = b.dataset.job;
+      box.querySelectorAll(".card-item").forEach((c) => c.classList.remove("selected"));
+      b.classList.add("selected");
+      $("#resume-job-id").scrollIntoView({ behavior: "smooth", block: "center" });
+    }));
 }
 
 async function resumeJob(jobId) {
