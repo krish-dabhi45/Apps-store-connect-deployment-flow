@@ -84,6 +84,10 @@
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="7.5"/><path d="M10 5.5V10l3 2"/></svg>
         <span>History</span>
       </button>
+      <button class="nav-item" data-target="sec-resume" type="button">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 10a7 7 0 107-7"/><path d="M3 3v4h4"/><path d="M8.5 8l4 2-4 2z" fill="currentColor" stroke="none"/></svg>
+        <span>Resume Job</span>
+      </button>
     </div>
   </nav>
 
@@ -249,6 +253,16 @@
   <p class="wide note">Every run this dashboard launched, newest first. Open one to see its status and log, and to submit a build that deployed but stopped at the manual gate.</p>
   <div class="wide btnrow"><button type="button" id="btn-history">Refresh history</button></div>
   <div id="history-list" class="wide"></div>
+</div></details>
+
+<details id="sec-resume" open><summary>Resume a job</summary><div class="grid">
+  <p class="wide note">Deploy progress is saved per app+version. A run that halted (expired session, a privacy gate, an ASC error) continues from where it stopped &mdash; no re-manufacture. Enter a job id, or pick one below. Jobs are newest first with the last time each ran.</p>
+  <label class="wide">Job id<input id="resume-job-id" placeholder="deploy:mv.caloriestracker.app:1.0.0:IOS" spellcheck="false"><span class="field-msg"></span></label>
+  <div class="wide btnrow">
+    <button type="button" id="btn-resume" class="primary">Resume Job</button>
+    <button type="button" id="btn-jobs">Refresh job list</button>
+  </div>
+  <div id="jobs-list" class="wide"></div>
 </div></details>
 
 <section id="run-panel" class="hidden">

@@ -17,9 +17,17 @@ CONCEPT = {
     "pitch": "fast photo editor",
 }
 
+# A REALISTIC Agent-1 answer, not a stub: the validator now enforces the floors
+# as well as the caps (a half-spent field forfeits search surface) and forbids a
+# word appearing in two of name/subtitle/keywords/promotionalText, so a fixture
+# that is not a shippable listing no longer represents a passing generation.
 CONTENT = {
-    "name": "Acme Photo", "subtitle": "Fast edits", "description": "Edit photos fast.",
-    "keywords": "photo,editor,filter", "promotionalText": "New filters!", "whatsNew": "",
+    "name": "Acme Photo", "subtitle": "Cut, crop, and relight",
+    "description": 'Acme Photo opens a raw shot and gets it ready to post before your coffee goes cold. It runs on the phone, so nothing uploads and nothing waits on a server queue.\n\nFEATURES\n- Lift shadows and pull back blown highlights with one slider each\n- Crop to the sizes Instagram, a print lab, or a passport office expect\n- Batch-apply the same look to a whole roll from a shoot\n- Retouch skin, dust, and sensor spots without leaving a smudge\n- Save a preset once and reach it from the top of the tray every time\n- Export as JPEG, PNG, HEIC, or 16-bit TIFF at any size you name\n\nBuilt for anyone who shoots more than they have time to sort: event photographers clearing a card, sellers listing stock, parents rescuing the one good frame from a burst of forty. Every change is undoable and the original file is never overwritten.',
+    "keywords": "editor,filter,retouch,exposure,collage",
+    "promotionalText": "Pick a shot, brighten the shadows, and share it in seconds "
+                       "without waiting on a slow desktop program.",
+    "whatsNew": "",
     "reviewNotes": "No login required.", "ageRating": default_age_rating(),
 }
 def test_repair_feedback_names_the_failing_field():
@@ -210,7 +218,7 @@ def test_repair_loop_recovers():
     client = MissingDescriptionClient()
     out = asyncio.run(run_manufacture(client, CONCEPT, max_attempts=3))
     assert out["findings"] == []
-    assert out["submission"]["listings"][0]["description"] == "Edit photos fast."
+    assert out["submission"]["listings"][0]["description"] == CONTENT["description"]
     assert client.calls == 2
 
 

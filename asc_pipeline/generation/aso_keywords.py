@@ -64,6 +64,13 @@ _FILLER = {"which", "comprises", "comprise", "compatible", "provides", "provide"
            "many", "multiple", "allows", "allow", "including", "include", "includes",
            "feature", "features", "offers", "offer", "available", "all", "one", "io",
            "access", "select", "selects", "great", "best", "perfect", "free", "ui", "us"}
+# Third-party platform brands users append to real queries ("document scanner
+# google"). App Review guideline 2.3.7 rejects metadata riding another company's
+# trademark, and the niche-derived brand filter cannot catch these — they never
+# sit in a niche app's brand position. Small and boring on purpose.
+_MEGA_BRANDS = {"google", "apple", "microsoft", "adobe", "samsung", "amazon", "meta",
+                "facebook", "instagram", "tiktok", "whatsapp", "youtube", "netflix",
+                "spotify", "snapchat", "twitter", "chatgpt", "openai", "iphone", "ipad"}
 # Short domain words worth keeping even though _toks drops anything under 3 chars.
 _KEEP_SHORT = {"tv", "ai", "vr", "ar", "3d", "hd", "4k", "id", "qr", "pc", "dj", "fm", "gm"}
 # App Store genre labels that appear in the subtitle slot of the serialized blob.
@@ -72,6 +79,21 @@ _GENRE_SUBS = {"health & fitness", "utilities", "productivity", "photo & video",
                "music", "travel", "business"}
 
 _LETTERS = "abcdefghijklmnopqrstuvwxyz"
+
+# Bumped when the harvest logic changes, so a week of cached runs from the old
+# algorithm cannot keep serving its output after a fix lands.
+_HARVEST_VERSION = 2
+
+
+def _real_hits(term: str, hints: list[str]) -> int:
+    """Hints that START with the typed term. Apple returns ~10 hints for almost
+    any string — it substring-matches app names in any word order — so counting
+    all hints passes everything: 'tracker habit' and 'habit tracker' both get 10.
+    Only completions that extend the typed prefix prove the term is a real query.
+    Measured live (prefix-hint counts): habit 9, photo editor 9, daily habit 4,
+    track water 3 — vs smart reminders 0, routines habit 0, editor photo 1."""
+    t = term.lower().strip()
+    return sum(1 for h in hints if h.lower().startswith(t))
 
 
 # A title slot is worth more to a 2-word phrase than to either a generic single
@@ -183,7 +205,7 @@ class AsoEngine:
     def _cache_key(self, description: str, cc: str) -> str:
         # Every knob that changes the result is in the key, so tuning cap or
         # anchors invalidates old entries instead of silently serving them.
-        payload = json.dumps([description, cc, self.cap, self.apps_per_seed,
+        payload = json.dumps([_HARVEST_VERSION, description, cc, self.cap, self.apps_per_seed,
                               self.anchors, self.subtitle_apps, self.seed_llm],
                              sort_keys=True)
         return hashlib.sha1(payload.encode("utf-8")).hexdigest()[:20]
@@ -266,7 +288,7 @@ class AsoEngine:
         one gather — serially this was one round trip per phrase."""
         phrases = list(dict.fromkeys(p for p in phrases if p))
         hits = await asyncio.gather(*(self._autocomplete(http, p, sf) for p in phrases))
-        return [p for p, h in zip(phrases, hits) if len(h) >= min_hints]
+        return [p for p, h in zip(phrases, hits) if _real_hits(p, h) >= min_hints]
 
     async def _seed_phrases_llm(self, desc: str, llm) -> list[str]:
         """The graph's OWN LLMClient reads the description and names the search
@@ -291,13 +313,25 @@ class AsoEngine:
         return [p.strip().lower() for p in phrases if isinstance(p, str) and p.strip()]
 
     async def _seeds_heuristic(self, http, desc: str, sf: str, k: int = 8) -> list[str]:
-        """Offline fallback: build 2-word candidates from the description's own
-        content words, then keep only the ones Apple autocompletes as a real
-        category. Word sense comes from that validation, not from grammar."""
+        """Offline fallback: build candidates from the description's own content
+        words, then keep only the ones Apple autocompletes as a real category. Word
+        sense comes from that validation, not from grammar.
+
+        Single words AND 2-word pairs are candidates. The app's defining term is
+        very often ONE word ("uncrop", "outpaint", "browser") — excluding single
+        words meant that term could never seed, and the seeder fell back to noise
+        pairs. Single words validate through the same autocomplete gate as pairs.
+
+        LIMIT: this only ever emits words the description literally contains. When
+        the market's vocabulary differs from the copy — the description says
+        "extend/uncrop" but users search "expand/outpaint" — no recombination
+        reaches those terms. That gap is what the LLM seeder (ASO_SEED_LLM=1)
+        exists to close; the heuristic cannot, by construction.
+        """
         toks = [t for t in re.findall(r"[a-z][a-z']*", desc.lower())
                 if t not in _STOP and t not in _FILLER and (len(t) >= 3 or t in _KEEP_SHORT)]
         heads = [w for w, _ in collections.Counter(toks).most_common(16)]
-        cands = set()
+        cands = set(heads[:8])                 # single-word candidates — the core term is often one word
         for b, _ in collections.Counter(_bigrams(desc)).most_common(16):
             if all(w not in _FILLER and len(w) >= 3 for w in b.split()):
                 cands.add(b)
@@ -309,7 +343,10 @@ class AsoEngine:
                     cands.add(f"{b} {a}")
         cands = list(cands)
         hits = await asyncio.gather(*(self._autocomplete(http, p, sf) for p in cands))
-        scored = [(p, len(h)) for p, h in zip(cands, hits) if len(h) >= 5]
+        # Prefix hits, not total hits: total is ~10 for anything, so the old >=5
+        # gate let inverted pairs through ("tracker habit", "streaks habit") and
+        # they went on to waste seed slots and alphabet-expansion anchors.
+        scored = [(p, n) for p, h in zip(cands, hits) if (n := _real_hits(p, h)) >= 2]
         if not scored:
             return list(dict.fromkeys(heads[:3]))[:k]
         cnt = dict(scored)
@@ -348,9 +385,12 @@ class AsoEngine:
         pool = collections.Counter()
         for hits in results:                       # frequency = how many prefixes surface it
             for t in hits:
-                if (t.lower() not in seedset and len(t.split()) <= 3
-                        and not any(c in t for c in (":", "—", "&", "-")) and " by " not in t):
-                    pool[t] += 1
+                tl = t.lower()
+                # Plain-word queries only: a hint carrying punctuation is an app
+                # NAME ("paper scanner ++", "habit tracker - habitai"), not a query.
+                if (tl not in seedset and len(t.split()) <= 3
+                        and re.fullmatch(r"[a-z0-9' ]+", tl) and " by " not in tl):
+                    pool[tl] += 1
         return pool
 
     async def _niche(self, http, seeds: list[str], cc: str) -> dict:
@@ -363,7 +403,8 @@ class AsoEngine:
             for rank, app in enumerate(results):
                 niche.setdefault(app["trackId"], {"name": app["trackName"],
                                                   "desc": app.get("description", ""),
-                                                  "best": rank, "url": app.get("trackViewUrl", "")})
+                                                  "best": rank, "url": app.get("trackViewUrl", ""),
+                                                  "genre": app.get("primaryGenreName", "")})
         return niche
 
     def _client(self) -> httpx.AsyncClient:
@@ -390,7 +431,9 @@ class AsoEngine:
         seeder. Both paths end in autocomplete validation, which is what actually
         settles word sense."""
         if phrases:
-            seeds = (await self._validated(http, phrases, sf, min_hints=3))[:10]
+            # 2, not 3: real two-word queries can sit at 3-4 prefix hits live
+            # ("track water" 3, "daily habit" 4), while junk sits at 0-1.
+            seeds = (await self._validated(http, phrases, sf, min_hints=2))[:10]
             if seeds:
                 return seeds
             log.warning("agent4_aso: no LLM phrase survived autocomplete — using the "
@@ -486,8 +529,16 @@ class AsoEngine:
         # heaviest-weighted source, so a brand like "Zylo" enters as a top supply
         # candidate at least as easily as it enters as an "zylo browser vpn" query.
         # Words of our own description or seeds are never treated as someone's brand
-        # — "Private Browser Pro" must not cost us the word "private".
-        brands = {b for b in (_brand_token(a["name"]) for a in niche.values()) if b} - safe
+        # — "Private Browser Pro" must not cost us the word "private". And a word in
+        # brand position is only a brand if NO other niche title uses it elsewhere:
+        # "Scanner App: PDF Docs" leads with "scanner", but a dozen other apps carry
+        # "scanner" mid-title, so it is the niche's head word, not a trademark —
+        # treating it as one silently blacklisted "document scanner" for a scanner
+        # app. A real brand ("Zylo") appears in exactly the titles it leads.
+        brand_leads = collections.Counter(
+            b for b in (_brand_token(a["name"]) for a in niche.values()) if b)
+        brands = ({b for b in brand_leads if title_use.get(b, 0) <= brand_leads[b]} - safe
+                  ) | _MEGA_BRANDS
         # Everything the niche or the app itself actually says. Supply candidates come
         # from here by construction; demand candidates are checked against it below.
         vocab = set(title_use) | set(sub_use) | set(body_use) | safe
@@ -518,10 +569,25 @@ class AsoEngine:
         cands = list(dict.fromkeys(
             [k for k, _ in sorted(supply.items(), key=lambda x: -x[1]) if _keep(k)][:half]
             + [k for k, _ in sorted(demand.items(), key=lambda x: -x[1]) if _keep(k)][:half]))
-        return await self._verify(http, cands, set(demand), set(niche), title_use, cc)
+        # The niche's home categories. A candidate whose OWN results sit in a
+        # different category is a polysemy leak, not a keyword: seed "bike"
+        # returns bike-RACING games, so "bike race"/"bike life" enter as top
+        # candidates for a fitness app. Measured on Strava (4/12 shipped words were
+        # Games) and PhotoRoom (1/12 was an empty-SERP "screen"); filtering on this
+        # dropped exactly those and zero on-niche words. Every genre holding >=20%
+        # of the niche counts as home, not just the single majority: scanner apps
+        # straddle Business/Productivity/Utilities, and majority-only matching
+        # collapsed that harvest to 3 keywords. A leak genre stays a sliver of the
+        # niche, so the 20% floor still drops it. Empty when there is no genre data
+        # (offline tests / mocks), which disables the filter.
+        genre_counts = collections.Counter(g for a in niche.values() if (g := a.get("genre")))
+        floor = max(1, sum(genre_counts.values()) * 0.2)
+        target_genres = {g for g, n in genre_counts.items() if n >= floor}
+        return await self._verify(http, cands, set(demand), set(niche), title_use, cc, target_genres)
 
     async def _verify(self, http, cands: list[str], demand_set: set, niche_ids: set,
-                      title_use: collections.Counter, cc: str) -> list[dict]:
+                      title_use: collections.Counter, cc: str,
+                      target_genres: set[str] = frozenset()) -> list[dict]:
         """Reverse-SERP: search each candidate back and keep only the ones that
         actually surface this niche. One search per candidate, all concurrent —
         serially this was cap x (throttle + latency)."""
@@ -534,7 +600,26 @@ class AsoEngine:
             # queries are already real searches, so >=1 (topical relevance) is enough.
             if not (overlap >= 2 or (is_demand and overlap >= 1)):
                 continue
+            # Category-coherence: drop candidates whose own SERP is dominated by a
+            # category OUTSIDE the niche's home set (the polysemy leak above).
+            # Skipped when we have no genre signal on either side, so it never
+            # over-filters.
+            cand_genre = collections.Counter(
+                g for a in res if (g := a.get("primaryGenreName"))).most_common(1)
+            cand_genre = cand_genre[0][0] if cand_genre else ""
+            if target_genres and cand_genre and cand_genre not in target_genres:
+                continue
             diff = sum(a.get("userRatingCount", 0) for a in res[:3]) // max(len(res[:3]), 1)
+            # A supply term whose SERP winners have ~no ratings is a stuffed
+            # micro-query: shovel apps rank on it because they crammed it into
+            # their titles, and nobody wins installs there because nobody types
+            # it. Live: "smart reminders" (top-3 ratings 3/0/0) ranked #1 for a
+            # habit tracker on est. popularity 41. Its near-zero difficulty is a
+            # no-demand signal, not an opportunity. Demand terms are exempt —
+            # autocomplete proves users type them, so an empty SERP there is the
+            # launch jackpot, not noise.
+            if not is_demand and diff < 100:
+                continue
             words = len(kw.split())
             pop = _popularity(res, kw) or 0
             verified.append(dict(kw=kw, words=words,

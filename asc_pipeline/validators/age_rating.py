@@ -28,9 +28,12 @@ BOOLEAN_KEYS = (
 
 
 def default_age_rating() -> dict:
-    """All content keys NONE, all booleans false — correct for a typical
-    utility/productivity app with none of the flagged content."""
-    return {**{k: "NONE" for k in CONTENT_KEYS}, **{k: False for k in BOOLEAN_KEYS}}
+    """All content keys NONE, all booleans false EXCEPT `advertising` — every
+    fleet app embeds the ad SDK and displays third-party ads, so advertising
+    defaults true; the rest are false for a typical utility/productivity app
+    with none of the flagged content."""
+    return {**{k: "NONE" for k in CONTENT_KEYS},
+            **{k: False for k in BOOLEAN_KEYS}, "advertising": True}
 
 
 def validate_age_rating(field: str, obj) -> list[Finding]:

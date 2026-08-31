@@ -620,6 +620,77 @@ button.add:hover {
 }
 
 /* ═══════════════════════════════════════════
+   History / job cards
+   ═══════════════════════════════════════════ */
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+  margin-top: 4px;
+}
+.card-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-input);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  font: 13px var(--font);
+  transition: border-color 0.25s var(--ease), background 0.25s var(--ease), transform 0.15s var(--ease);
+}
+.card-item:hover:not(:disabled) {
+  border-color: var(--primary);
+  background: var(--surface-hover);
+  transform: translateY(-2px);
+}
+.card-item:disabled { opacity: 0.55; cursor: default; }
+.card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.card-time { color: var(--text-muted); font-size: 12px; }
+.card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-all;
+}
+.card-title code { font: 13px var(--mono); color: var(--text); }
+.card-ver { color: var(--text-sec); font-weight: 500; }
+.card-sub { color: var(--text-sec); font-size: 12px; }
+.card-err {
+  color: var(--err);
+  font-size: 12px;
+  line-height: 1.4;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+  word-break: break-word;
+}
+.badge {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: var(--r-full);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.badge-ok      { background: var(--ok-10);      color: var(--ok); }
+.badge-err     { background: var(--err-10);     color: var(--err); }
+.badge-warn    { background: var(--warn-10);    color: var(--warn); }
+.badge-muted   { background: var(--primary-10); color: var(--text-sec); }
+.badge-deploy  { background: var(--primary-10); color: var(--primary); }
+.badge-full    { background: var(--ok-10);      color: var(--ok); }
+.badge-dry-run { background: var(--warn-10);    color: var(--warn); }
+.badge-resume  { background: var(--primary-20); color: var(--primary); }
+
+/* ═══════════════════════════════════════════
    Sticky action bar
    ═══════════════════════════════════════════ */
 .actions {

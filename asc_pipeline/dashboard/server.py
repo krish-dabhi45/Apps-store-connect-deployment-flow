@@ -739,6 +739,92 @@ async def api_runs():
     return {"runs": [json.loads(p.read_text()) for p in metas[:20]]}
 
 
+# ---- Resume a halted deploy job -------------------------------------------
+# Deploy state is durable in the job store (one row per app+version+platform),
+# so a run that halted (session expired, App Privacy tracking gate, an ASC 4xx)
+# is continued from where it stopped WITHOUT re-manufacturing — by job id, not by
+# re-submitting the whole form. `resume --job` reruns the idempotent deploy
+# phases against the stored plan.
+
+def _child_env() -> dict:
+    """Environment for a spawned pipeline child — same rules as /api/submit:
+    overlay the CURRENT .env so a stale server os.environ can't win, pin
+    PYTHONPATH to this package, and forbid interactive session capture."""
+    env = os.environ.copy()
+    try:
+        from dotenv import dotenv_values
+        env.update({k: v for k, v in dotenv_values(ENV_PATH).items() if v is not None})
+    except ImportError:
+        pass
+    env["PYTHONPATH"] = PKG_ROOT + (os.pathsep + env["PYTHONPATH"]
+                                    if env.get("PYTHONPATH") else "")
+    env["APPLE_SESSION_CAPTURE"] = "0"
+    return env
+
+
+@app.get("/api/jobs")
+async def api_jobs():
+    """Every deploy job in the store, most-recent first, with when it last ran and
+    whether it can be resumed (anything not already DONE)."""
+    try:
+        cfg = load_config(ENV_PATH)
+    except Exception as e:
+        return JSONResponse({"ok": False, "message": f"config not usable: {e}"},
+                            status_code=502)
+    jobs = []
+    for j in JobStore(cfg.job_db_path).list():
+        jobs.append({
+            "id": j.id, "phase": j.phase.value, "status": j.status.value,
+            "attempt_count": j.attempt_count, "last_error": j.last_error,
+            "updated_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(j.updated_at)),
+            "updated_ts": j.updated_at,
+            "resumable": j.status.value != "DONE",
+        })
+    return {"ok": True, "jobs": jobs}
+
+
+@app.post("/api/jobs/{job_id}/resume")
+async def api_resume_job(job_id: str):
+    """Continue one halted job by id. Verifies the job exists and is resumable,
+    then launches `asc-pipeline resume --job <id>` as a tracked background run."""
+    try:
+        cfg = load_config(ENV_PATH)
+        cfg.validate_runtime()
+    except Exception as e:
+        return JSONResponse({"ok": False, "stage": "asc-config",
+            "message": f"ASC credentials not usable: {e}"}, status_code=502)
+    job = JobStore(cfg.job_db_path).get(job_id)
+    if job is None:
+        return JSONResponse({"ok": False, "message":
+            f"job {job_id} not found in the job store"}, status_code=404)
+    if job.status.value == "DONE":
+        return {"ok": True, "started": False,
+                "message": f"job {job_id} is already DONE — nothing to resume."}
+
+    # Refuse a second concurrent run of the same job (double-click / two tabs).
+    for r in RUNS.values():
+        p = r.get("proc")
+        if p is not None and p.poll() is None and r.get("job_id") == job_id:
+            return JSONResponse({"ok": False, "message":
+                f"job {job_id} is already resuming (run {r['run_id']})."},
+                status_code=409)
+
+    run_id = "resume-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+    log_path = RUNS_DIR / f"{run_id}.log"
+    cmd = [sys.executable, "-m", "asc_pipeline", "resume", "--job", job_id]
+    log_f = open(log_path, "w")
+    proc = subprocess.Popen(cmd, cwd=str(CWD), env=_child_env(), stdout=log_f,
+                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    meta = {"run_id": run_id, "pid": proc.pid, "mode": "resume", "job_id": job_id,
+            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "started_ts": time.time(), "cmd": " ".join(cmd), "log": str(log_path)}
+    (RUNS_DIR / f"{run_id}-meta.json").write_text(json.dumps(meta, indent=2))
+    RUNS[run_id] = {**meta, "proc": proc}
+    return {"ok": True, "started": True, "run_id": run_id, "pid": proc.pid,
+            "job_id": job_id, "cmd": " ".join(cmd), "log": str(log_path),
+            "message": f"Resuming job {job_id}."}
+
+
 def _pid_alive(pid) -> bool:
     if not pid:
         return False

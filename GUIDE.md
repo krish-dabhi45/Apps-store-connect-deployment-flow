@@ -138,7 +138,7 @@ fed back, up to `max_attempts`, then **halts to a human gate — never defaults*
 
 These three blocks are optional. Omit `availability` or `price` and the pipeline
 leaves Apple's current setting untouched — it never invents a territory list or a
-price. See [examples/01-wifi-analyzer.json](examples/01-wifi-analyzer.json), or [examples/](examples/)
+price. See [examples/31-trakvo-expenses.json](examples/31-trakvo-expenses.json), or [examples/](examples/)
 for seven complete inputs covering every combination that changes behaviour.
 
 ```jsonc
@@ -259,9 +259,11 @@ model — and each was verified live against a real app (read back from Apple).
   dimensions or Apple rejects on upload (e.g. `APP_IPHONE_65` = 1242×2688 / 1284×2778).
 - **`privacy` (usually omitted)** — every deployment automatically publishes the
   fleet-standard App Privacy label
-  (`validators/privacy_catalog.STANDARD_PRIVACY_USAGES`): **Device ID** and
-  **Advertising Data** for Third-Party Advertising (linked to identity, used for
-  tracking) plus **Performance Data** for Analytics (not linked). It is merged
+  (`validators/privacy_catalog.STANDARD_PRIVACY_USAGES`): **Device ID**
+  (not linked, used for tracking) and **Advertising Data** (linked to identity,
+  used for tracking) for Analytics + Third-Party Advertising, plus
+  **Performance Data** for Third-Party Advertising + Analytics (not linked,
+  no tracking). It is merged
   into every plan by `plan.to_deploy_plan` — it is not an input field and cannot
   be turned off from input (`deploy.skip_session: true` is the only way to leave
   App Privacy in ASC untouched). Declare `privacy.data_types` (Apple's exact
@@ -352,15 +354,15 @@ writes only what differs — so a resume never double-applies.
 
 ```bash
 # 1. SAFE FIRST — no Apple contact at all. Just see the generated listing.
-python -m asc_pipeline run --input examples/11-ai-browser-monetized.json --dry-run
+python -m asc_pipeline run --input examples/30-nyxel-wallpapers.json --dry-run
 
 # 2. DEPLOY — validate → manufacture ∥ create-or-find the app → push metadata,
 #    then STOP at the manual submit gate. If the app does not exist yet it is
 #    created here (needs an App Store Connect session — see below).
-python -m asc_pipeline run --input examples/11-ai-browser-monetized.json
+python -m asc_pipeline run --input examples/30-nyxel-wallpapers.json
 
 # 3. FULL — deploy AND submit to App Review in one shot, no gate:
-python -m asc_pipeline run --input examples/11-ai-browser-monetized.json --submit --wait
+python -m asc_pipeline run --input examples/30-nyxel-wallpapers.json --submit --wait
 ```
 
 `--submit` is the "full" path: after a successful deploy it creates the App Review
@@ -391,9 +393,9 @@ python -m asc_pipeline submit --job <job-id> --wait       # submit a job that de
 The module CLI exposes these subcommands (`python -m asc_pipeline --help`):
 
 ```bash
-python -m asc_pipeline validate-input --input examples/01-wifi-analyzer.json   # check input.json, run nothing
-python -m asc_pipeline run --input examples/01-wifi-analyzer.json              # validate -> manufacture -> deploy
-python -m asc_pipeline run --input examples/01-wifi-analyzer.json --dry-run    # manufacture + shape only, prints the Submission
+python -m asc_pipeline validate-input --input examples/31-trakvo-expenses.json   # check input.json, run nothing
+python -m asc_pipeline run --input examples/31-trakvo-expenses.json              # validate -> manufacture -> deploy
+python -m asc_pipeline run --input examples/31-trakvo-expenses.json --dry-run    # manufacture + shape only, prints the Submission
 python -m asc_pipeline submit --job <job-id> --wait                # create the review submission, then stop UNDER REVIEW (--wait = wait for build processing first)
 python -m asc_pipeline import-console --input <console.json> --out input.json     # convert a console-shaped doc
 ```
@@ -420,7 +422,7 @@ release it **at most once** — ad-hoc-signed Python cannot be granted a durable
   polls your Chrome every 3s until you finish login+2FA, then continues:
 
 ```
-$ python -m asc_pipeline run --input examples/01-wifi-analyzer.json
+$ python -m asc_pipeline run --input examples/31-trakvo-expenses.json
 
 App 'ds.wifianalyzer.com' has no record yet and will be CREATED, which needs an
 App Store Connect session.
@@ -484,8 +486,11 @@ An existing app for the input's `bundle_id` is simply reused (no session needed)
 The phase-3 App Privacy push runs by default (`deploy.skip_session` defaults to
 false); only an explicit `skip_session: true` in the input skips it, letting the
 flow complete to the manual gate without touching the published label.
-When enabled, it pushes the plan's privacy usages over Iris (delete-all → create
-one `appDataUsage` per purpose×protection → publish) — always at least the
+When enabled, it pushes the plan's privacy usages over Iris (diff against the
+existing records → delete only records outside the label, create only missing
+ones, one `appDataUsage` per purpose×protection → publish; Apple 409s deletes
+of tracking records once a binary declares ATT, so matching records are left
+in place and un-deletable stale ones are skipped) — always at least the
 fleet-standard label (`STANDARD_PRIVACY_USAGES`), plus any app-specific
 `privacy.data_types` unioned in — and is **live-verified** against a real app
 (read back as `DEVICE_ID`/`PERFORMANCE_DATA`/`ADVERTISING_DATA`).
@@ -500,7 +505,8 @@ pipeline (`python -m asc_pipeline run`) as a background process. It is a thin
 layer over section 5 — same contract, same validator, same command — but it is
 now the **full operating surface**: configure credentials, save the Apple
 session, import a console export, deploy, submit to review, watch runs, browse
-history, and self-update all happen in the browser, no terminal required.
+history, resume a halted job by id, and self-update all happen in the browser,
+no terminal required.
 
 **Run it — the built-in launcher (recommended):**
 

@@ -90,19 +90,19 @@ assert set(PURPOSE_IDS) == set(PURPOSE_NAMES), "PURPOSE_IDS out of sync with PUR
 # The house App Privacy label, merged into EVERY deployment by plan.to_deploy_plan
 # (with_standard below) — it is deliberately not an input field, because every
 # shipped app embeds the same ad SDK regardless of what the app itself does:
-#   Device ID          — Third-Party Advertising, linked to identity, used for tracking
-#   Advertising Data   — Third-Party Advertising, linked to identity, used for tracking
-#   Performance Data   — Analytics, not linked, not used for tracking
-# which renders in App Store Connect as: Data Used to Track You (Identifiers,
-# Usage Data), Data Linked to You (Identifiers, Usage Data), Data Not Linked to
-# You (Diagnostics). Same camelCase shape Agent-2 emits and usage_records() expands.
+#   Device ID          — Analytics + Third-Party Advertising, not linked, used for tracking
+#   Advertising Data   — Analytics + Third-Party Advertising, linked to identity, used for tracking
+#   Performance Data   — Third-Party Advertising + Analytics, not linked, not used for tracking
+# which renders in App Store Connect as: Identifiers (Device ID, tracking),
+# Usage Data (Advertising Data, tracking), Diagnostics (Performance Data).
+# Same camelCase shape Agent-2 emits and usage_records() expands.
 STANDARD_PRIVACY_USAGES: list[dict] = [
-    {"dataType": "Device ID", "linkedToIdentity": True, "usedForTracking": True,
-     "purposes": ["Third-Party Advertising"]},
+    {"dataType": "Device ID", "linkedToIdentity": False, "usedForTracking": True,
+     "purposes": ["Analytics", "Third-Party Advertising"]},
     {"dataType": "Advertising Data", "linkedToIdentity": True, "usedForTracking": True,
-     "purposes": ["Third-Party Advertising"]},
+     "purposes": ["Analytics", "Third-Party Advertising"]},
     {"dataType": "Performance Data", "linkedToIdentity": False, "usedForTracking": False,
-     "purposes": ["Analytics"]},
+     "purposes": ["Third-Party Advertising", "Analytics"]},
 ]
 
 

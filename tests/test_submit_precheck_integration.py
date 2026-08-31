@@ -11,14 +11,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from asc_pipeline.console_importer import load_input
 from asc_pipeline.orchestrator import review_submit_blockers
 
-EXAMPLE = str(Path(__file__).resolve().parents[1] / "examples" / "12-glasswalls.json")
+EXAMPLE = str(Path(__file__).resolve().parents[1] / "examples" / "30-nyxel-wallpapers.json")
 
 
 def test_real_input_missing_phone_is_blocked():
     pi, _ = load_input(EXAMPLE)
-    blockers = review_submit_blockers(pi.review.model_dump())
-    # The shipped example leaves contact_phone empty — the exact recurring failure.
-    assert blockers == ["review.contact_phone is missing"]
+    # Blank the phone explicitly rather than relying on a shipped example that
+    # happens to omit it — that coupling broke when the examples were replaced.
+    review = {**pi.review.model_dump(), "contact_phone": ""}
+    assert review_submit_blockers(review) == ["review.contact_phone is missing"]
 
 
 def test_real_input_with_valid_phone_passes():
@@ -40,7 +41,7 @@ def test_config_phone_defaults_when_input_empty():
     # An input with no phone + a configured phone => submittable (run_pipeline fills
     # pi.review.contact_phone from APPLE_REVIEW_CONTACT_PHONE before the precheck).
     pi, _ = load_input(EXAMPLE)
-    review = pi.review.model_dump()
+    review = {**pi.review.model_dump(), "contact_phone": ""}
     config_phone = "+919876543210"
     if not review["contact_phone"] and config_phone:
         review["contact_phone"] = config_phone

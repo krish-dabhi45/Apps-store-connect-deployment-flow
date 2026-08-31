@@ -194,17 +194,27 @@ class IrisClient:
             raise IrisApiError(r.status_code, r.text)
         return r.json() if r.content else {}
 
-    async def list_data_usage_ids(self, app_id: str) -> list[str]:
-        """All existing appDataUsage record ids for the app, following pagination."""
-        ids: list[str] = []
+    async def list_data_usages(
+            self, app_id: str) -> list[tuple[str, tuple[str | None, str | None, str | None]]]:
+        """(record_id, (category, purpose, dataProtection)) for every existing
+        appDataUsage, following pagination. The token ids double as relationship
+        ids, so the triple is read straight from the relationship linkage;
+        `include` forces that linkage into the response (same includes fastlane's
+        spaceship requests). Absent relationships (e.g. a not-collected record
+        has no category/purpose) come back as None."""
+        out: list[tuple[str, tuple[str | None, str | None, str | None]]] = []
         path: str | None = f"/apps/{app_id}/dataUsages"
-        params: dict | None = {"limit": 200}
+        params: dict | None = {"limit": 200, "include": "category,purpose,dataProtection"}
         while path:
             data = await self._iris("GET", path, params=params)
-            ids += [d["id"] for d in data.get("data", [])]
+            for d in data.get("data", []):
+                rels = d.get("relationships", {})
+                cat, pur, prot = ((rels.get(k, {}).get("data") or {}).get("id")
+                                  for k in ("category", "purpose", "dataProtection"))
+                out.append((d["id"], (cat, pur, prot)))
             path = data.get("links", {}).get("next")
             params = None  # `next` is an absolute URL carrying its own query
-        return ids
+        return out
 
     async def delete_data_usage(self, usage_id: str) -> None:
         await self._iris("DELETE", f"/appDataUsages/{usage_id}")

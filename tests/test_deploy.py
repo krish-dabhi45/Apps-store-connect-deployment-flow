@@ -184,9 +184,15 @@ def test_new_app_input_publishes_standard_privacy_label_end_to_end():
         def __init__(self, cookie):
             assert cookie == "COOKIE"
 
-        async def list_data_usage_ids(self, app_id):
+        async def list_data_usages(self, app_id):
             assert app_id == "APP123"
-            return ["stale-usage-1"]        # a pre-existing record must be wiped
+            return [
+                # a pre-existing record outside the label must be wiped
+                ("stale-usage-1", ("NAME", "APP_FUNCTIONALITY", "DATA_LINKED_TO_YOU")),
+                # a record already matching the label must be left alone (Apple
+                # 409s deletes of tracking records once a binary declares ATT)
+                ("keep-1", ("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU")),
+            ]
 
         async def delete_data_usage(self, usage_id):
             calls["deleted"].append(usage_id)
@@ -229,14 +235,67 @@ def test_new_app_input_publishes_standard_privacy_label_end_to_end():
         push_session.IrisClient = real_iris
 
     assert job.status is Status.DONE and job.phase is Phase.DONE
-    assert calls["deleted"] == ["stale-usage-1"]
+    assert calls["deleted"] == ["stale-usage-1"]   # and never "keep-1"
     assert set(calls["created"]) == {
-        ("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_LINKED_TO_YOU"),
-        ("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU"),
+        ("DEVICE_ID", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU"),
+        ("DEVICE_ID", "ANALYTICS", "DATA_USED_TO_TRACK_YOU"),
+        ("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_NOT_LINKED_TO_YOU"),
+        # (DEVICE_ID, THIRD_PARTY_ADVERTISING, DATA_USED_TO_TRACK_YOU) already
+        # exists as keep-1, so it must NOT be re-POSTed
+        ("ADVERTISING_DATA", "ANALYTICS", "DATA_LINKED_TO_YOU"),
+        ("ADVERTISING_DATA", "ANALYTICS", "DATA_USED_TO_TRACK_YOU"),
         ("ADVERTISING_DATA", "THIRD_PARTY_ADVERTISING", "DATA_LINKED_TO_YOU"),
         ("ADVERTISING_DATA", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU"),
+        ("PERFORMANCE_DATA", "THIRD_PARTY_ADVERTISING", "DATA_NOT_LINKED_TO_YOU"),
         ("PERFORMANCE_DATA", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU"),
     }
+    assert calls["published"] is True
+
+
+def test_push_skips_undeletable_tracking_record():
+    """Apple refuses to DELETE a tracking-protected usage record once a binary
+    with NSUserTrackingUsageDescription exists (409 'Your app indicates that
+    you track users.' — fastlane #19781). The push must skip that record and
+    still publish, not halt the deploy."""
+    from asc_pipeline.execution import push_session
+    from asc_pipeline.execution.iris_client import IrisApiError
+
+    calls = {"created": [], "published": None}
+
+    class FakeIris:
+        def __init__(self, cookie):
+            pass
+
+        async def list_data_usages(self, app_id):
+            # stale tracking record NOT in the target label
+            return [("t1", ("USER_ID", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU"))]
+
+        async def delete_data_usage(self, usage_id):
+            raise IrisApiError(
+                409, '{"errors": [{"detail": "Your app indicates that you track users."}]}')
+
+        async def create_data_usage(self, app_id, category_id, purpose_id, protection_id):
+            calls["created"].append((category_id, purpose_id, protection_id))
+
+        async def data_usage_publish_state(self, app_id):
+            return ("ps-1", False)
+
+        async def set_data_usage_published(self, state_id, published=True):
+            calls["published"] = published
+
+        async def aclose(self):
+            pass
+
+    real_iris = push_session.IrisClient
+    push_session.IrisClient = FakeIris
+    try:
+        asyncio.run(push_session._push_usages(
+            "COOKIE", "APP123",
+            [("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU")]))
+    finally:
+        push_session.IrisClient = real_iris
+
+    assert calls["created"] == [("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU")]
     assert calls["published"] is True
 
 

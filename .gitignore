@@ -31,5 +31,4 @@ build/
 *.egg-info/
 
 input.json
-examples/00-minimal.json
-examples/11-ai-browser-monetized.json
+examples/

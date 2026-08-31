@@ -2,9 +2,11 @@
 privacy nutrition label), gated behind a real browser session.
 
 App Privacy has NO public REST endpoint, so it is set on Apple's Iris backend with
-the session cookie captured from Chrome. The reconcile mirrors fastlane's
-upload_app_privacy_details_to_app_store: delete every existing data usage, POST one
-record per (purpose x dataProtection) per declared data type, then publish.
+the session cookie captured from Chrome. The reconcile diffs the existing data
+usages against the target label (one record per (purpose x dataProtection) per
+declared data type, same expansion as fastlane's
+upload_app_privacy_details_to_app_store), deletes only records outside the label,
+creates only the missing ones, then publishes.
 """
 
 from __future__ import annotations
@@ -23,11 +25,26 @@ async def _push_usages(cookie: str, app_id: str,
                        records: list[tuple[str | None, str | None, str | None]]) -> None:
     client = IrisClient(cookie)
     try:
-        # Delete-all -> recreate is what the console does; it keeps the push
-        # idempotent (a resume rebuilds the exact set) without diffing records.
-        for usage_id in await client.list_data_usage_ids(app_id):
-            await client.delete_data_usage(usage_id)
-        for category_id, purpose_id, protection_id in records:
+        # Reconcile by diff, NOT delete-all -> recreate: once a build containing
+        # NSUserTrackingUsageDescription is on the app, Apple's Iris backend
+        # refuses to DELETE a tracking-protected usage record (409 "Your app
+        # indicates that you track users." — fastlane #19781), so records already
+        # in the target label must be left in place, never wiped and re-POSTed.
+        # Still idempotent: a resume finds an empty diff. Same end state as the
+        # old wipe, since create only fills what's missing.
+        target = set(records)
+        existing = dict(await client.list_data_usages(app_id))  # id -> triple
+        for usage_id, triple in existing.items():
+            if triple in target:
+                continue
+            try:
+                await client.delete_data_usage(usage_id)
+            except IrisApiError as e:
+                # Un-deletable tracking record outside the target label: leaving
+                # it only strengthens the published label, so skip, don't halt.
+                if e.status != 409 or "track" not in (e.detail() or "").lower():
+                    raise
+        for category_id, purpose_id, protection_id in target - set(existing.values()):
             await client.create_data_usage(app_id, category_id, purpose_id, protection_id)
         state_id, _ = await client.data_usage_publish_state(app_id)
         await client.set_data_usage_published(state_id, True)

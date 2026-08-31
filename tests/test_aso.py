@@ -20,15 +20,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from asc_pipeline.generation.aso_keywords import (AsoEngine, _brand_token,
                                                   country_from_locale, opportunity)
 from asc_pipeline.generation.aso_writer import (TITLE_SUFFIX_MAX_CHARS, _dedupe_against,
-                                                _drop_unverified, _snap_to_shortlist,
+                                                _drop_unverified, _root, _snap_to_shortlist,
                                                 _validate_aso, build_writer_user, compose_name,
                                                 title_candidates)
 from asc_pipeline.generation.graph import run_manufacture
 from asc_pipeline.validators import limits
 from asc_pipeline.validators.age_rating import default_age_rating
 
+# Long enough to clear the description floor (a stub listing is no longer a
+# passing Agent-1 generation) while keeping the same vocabulary the keyword
+# harvest and _drop_unverified are exercised against.
 DESC = ("A private mobile browser with a built in ad blocker and vpn. "
-        "The private browser blocks trackers and the ad blocker speeds up pages.")
+        "The private browser blocks trackers and the ad blocker speeds up pages.\n\n"
+        "FEATURES\n"
+        "- Blocks the scripts that follow you between sites\n"
+        "- Routes traffic through a vpn you can leave on all day\n"
+        "- Drops cookies and history when you close the last tab\n"
+        "- Loads pages faster because it never fetches the junk\n"
+        "- Keeps bookmarks on the handset, never on a server\n\n"
+        "For anyone tired of being followed around the web by things they looked "
+        "at once. Nothing is uploaded, nothing is sold, and there is no account "
+        "to make. Open it, type, and read. The whole point is that it gets out of "
+        "the way and leaves no trail behind on the device, or anywhere else at all.")
 
 CONCEPT = {
     "bundle_id": "com.acme.browser", "sku": "ACME02", "versionString": "1.0.0",
@@ -36,8 +49,13 @@ CONCEPT = {
     "app_name": "Acme", "pitch": "private browser",
 }
 CONTENT = {
-    "name": "Acme Browser", "subtitle": "Agent-1 subtitle", "description": DESC,
-    "keywords": "agent1,guessed,words", "promotionalText": "Try it.", "whatsNew": "",
+    "name": "Acme Browser", "subtitle": "Stop the sites following you",
+    "description": DESC,
+    "keywords": "agent1,guessed,words",
+    "promotionalText": "Turn it on and the trackers lose the thread. No account, "
+                       "no sync, no upload - just a handset that quits leaking "
+                       "where it has been.",
+    "whatsNew": "",
     "reviewNotes": "No login required.", "ageRating": default_age_rating(),
 }
 
@@ -205,16 +223,35 @@ def test_dedupe_keeps_original_when_everything_collides():
     assert _dedupe_against("browser,private", "Acme Private Browser", "") == "browser,private"
 
 
+def test_root_collapses_inflections_but_keeps_distinct_words():
+    # Apple stems the keyword field: these grammatical forms are ONE query.
+    assert _root("browse") == _root("browser") == _root("browsing")
+    assert _root("track") == _root("tracker") == _root("tracking")
+    assert _root("block") == _root("blocker") == _root("blocking")
+    # Genuinely different words must not collapse.
+    assert _root("private") != _root("privacy")
+    assert _root("photo") != _root("phone")
+
+
+def test_keyword_field_drops_morphological_duplicates():
+    # The real defect: browse/browser/browsing are three slots on one stemmed query.
+    # Only the first survives; distinct roots (proxy) stay.
+    assert _dedupe_against("browse,browser,browsing,proxy", "Brand", "") == "browse,proxy"
+    # Collapse happens against the title/subtitle too: a title "Browser" kills the
+    # keyword "browsing".
+    assert _dedupe_against("browsing,vpn", "Acme: Browser", "") == "vpn"
+
+
 def test_subtitle_repeating_a_title_word_is_a_repair_finding():
     _data, findings = _validate_aso(
         {"titleSuffix": "Habit Tracker", "subtitle": "Daily habit streaks", "keywords": "goal"},
         app_name="Acme")
-    assert any(f.code == "repeats_title" for f in findings)   # "habit" is in the title
+    assert any(f.code == "field_overlap" for f in findings)   # "habit" is in the title
     # A subtitle with no shared word passes.
     _d2, ok = _validate_aso(
         {"titleSuffix": "Habit Tracker", "subtitle": "Daily streaks and goals", "keywords": "routine"},
         app_name="Acme")
-    assert not any(f.code == "repeats_title" for f in ok)
+    assert not any(f.code == "field_overlap" for f in ok)
 
 
 # ---- The spur inside the graph --------------------------------------------
@@ -271,7 +308,7 @@ def test_writer_overrides_exactly_the_three_ranked_fields():
     assert listing["keywords"] == "tracker"
     # Everything else is still Agent-1's.
     assert listing["description"] == DESC
-    assert listing["promotionalText"] == "Try it."
+    assert listing["promotionalText"] == CONTENT["promotionalText"]
 
 
 def test_writer_sees_the_ranked_table():
@@ -298,7 +335,7 @@ def test_empty_harvest_keeps_agent1_fields_and_never_halts():
     assert out["findings"] == []
     listing = out["submission"]["listings"][0]
     assert listing["name"] == "Acme"                 # concept app_name, as before Agent-4
-    assert listing["subtitle"] == "Agent-1 subtitle"
+    assert listing["subtitle"] == CONTENT["subtitle"]
     assert listing["keywords"] == "agent1,guessed,words"
 
 
@@ -311,7 +348,7 @@ def test_writer_repair_exhaustion_degrades_instead_of_halting():
         CONCEPT, aso=StubEngine(ROWS), max_attempts=2))
     assert out["submission"] is not None, "a failed ASO write halted the run"
     assert out["findings"] == []
-    assert out["submission"]["listings"][0]["subtitle"] == "Agent-1 subtitle"
+    assert out["submission"]["listings"][0]["subtitle"] == CONTENT["subtitle"]
 
 
 def test_writer_output_is_fitted_to_apples_caps():
@@ -339,7 +376,7 @@ def test_aso_disabled_leaves_the_old_path_untouched():
         CONCEPT))
     listing = out["submission"]["listings"][0]
     assert (listing["name"], listing["subtitle"], listing["keywords"]) == (
-        "Acme", "Agent-1 subtitle", "agent1,guessed,words")
+        "Acme", CONTENT["subtitle"], CONTENT["keywords"])
 
 
 # ---- seeding: the path production actually runs (ASO_SEED_LLM=1) ----------
@@ -511,7 +548,8 @@ def test_validate_aso_rejects_every_shape_the_writer_must_not_emit():
                           "subtitle": "b", "keywords": "k"})[1]
     assert _validate_aso({"titleSuffix": "a", "subtitle": "y" * 31, "keywords": "k"})[1]
     # An EMPTY titleSuffix is legal — no term was worth the title slot.
-    ok, findings = _validate_aso({"titleSuffix": "", "subtitle": "Ad blocker", "keywords": "vpn"})
+    ok, findings = _validate_aso({"titleSuffix": "", "subtitle": "Ad blocker and VPN",
+                                  "keywords": "vpn"})
     assert findings == [] and ok["titleSuffix"] == ""
 
 
@@ -523,7 +561,7 @@ def test_multibyte_keywords_respect_the_byte_cap_not_the_char_count():
     rows = [{"kw": t, "popularity": 10, "difficulty": 1, "tier": "EASY",
              "reach": 1, "titles": 0, "words": 1, "src": "supply"} for t in terms]
     out = asyncio.run(run_manufacture(
-        _client(lambda u: json.dumps({"titleSuffix": "", "subtitle": "Ad blocker and VPN",
+        _client(lambda u: json.dumps({"titleSuffix": "", "subtitle": "Café notes and more",
                                       "keywords": ",".join(terms)})),
         CONCEPT, aso=StubEngine(rows)))
     kws = out["submission"]["listings"][0]["keywords"]
@@ -733,6 +771,98 @@ def test_autocomplete_noise_is_dropped_before_it_costs_a_search():
     assert not any("dip" in u or "deluxe" in u for u in searches)
 
 
+def test_generic_word_leading_a_title_is_not_treated_as_a_brand():
+    """Half the apps in a niche lead their title with the niche's head word
+    ("Scanner App: PDF Docs"), which puts a GENERIC word in brand position. A
+    real brand appears only in the titles it leads; a generic word also shows up
+    mid-title in other apps — that difference must decide, or the head word of
+    the whole niche gets blacklisted as a trademark (live: 'scanner', and with it
+    'document scanner', for a document-scanner app)."""
+    apps = _APPS + [
+        {"trackId": 7, "trackName": "Shield: Private Browser", "userRatingCount": 800,
+         "description": "browse with a shield", "trackViewUrl": "https://apps.apple.com/us/app/id7"},
+        {"trackId": 8, "trackName": "Browser Shield Pro", "userRatingCount": 700,
+         "description": "a shield for your browsing", "trackViewUrl": "https://apps.apple.com/us/app/id8"},
+        {"trackId": 9, "trackName": "Zylo: Secure Browser", "userRatingCount": 40000,
+         "description": "secure browsing", "trackViewUrl": "https://apps.apple.com/us/app/id9"},
+    ]
+
+    async def handler(request):
+        if "MZSearchHints" in request.url.path:
+            term = request.url.params.get("term", "x")
+            body = "".join(f"<string>{term} {s}</string>" for s in ("pro", "free", "app"))
+            return httpx.Response(200, text=f"<dict>{body}</dict>")
+        if request.url.host == "itunes.apple.com":
+            return httpx.Response(200, json={"results": apps})
+        return httpx.Response(200, text=_PAGE)
+
+    eng = AsoEngine(transport=httpx.MockTransport(handler), seed_llm=False,
+                    cache_dir=Path(tempfile.mkdtemp()) / "aso")
+    rows = asyncio.run(eng.keywords(DESC, "en-US"))
+    kws = [r["kw"] for r in rows]
+    # "shield" leads one title but also sits mid-title in another -> generic, kept.
+    assert any("shield" in k for k in kws), f"generic head word was blacklisted: {kws}"
+    # "zylo" appears only in the title it leads -> still a brand, still dropped.
+    assert not any("zylo" in k for k in kws), f"competitor brand survived: {kws}"
+
+
+def test_word_salad_seed_phrases_never_become_seeds():
+    """Apple autocompletes almost ANY string with ~10 hints (it substring-matches
+    app names in any word order), so hint COUNT passes junk: live, 'tracker habit'
+    and 'habit tracker' both returned 10 hints. Only hints that extend the typed
+    prefix prove a real query — the seeder must count those."""
+    async def order_sensitive(request):
+        if "MZSearchHints" in request.url.path:
+            term = request.url.params.get("term", "")
+            if term.startswith("private browser"):    # the one real query
+                body = "".join(f"<string>{term} {s}</string>" for s in ("vpn", "app", "fast"))
+            else:                                     # junk: app-name hints, no prefix match
+                body = "<string>some app name</string>" * 6
+            return httpx.Response(200, text=f"<dict>{body}</dict>")
+        return httpx.Response(200, json={"results": _APPS})
+
+    eng = AsoEngine(transport=httpx.MockTransport(order_sensitive), seed_llm=False,
+                    cache_dir=Path(tempfile.mkdtemp()) / "aso")
+    seeds = asyncio.run(eng.seeds_for(DESC, "us"))
+    assert seeds == ["private browser"], seeds
+
+
+def test_dead_serp_supply_terms_are_dropped():
+    """A supply term can pass reverse-SERP while its winners have ~zero ratings —
+    the shovel apps that stuffed it into their titles ARE the niche, so the check
+    is self-confirming. Near-zero difficulty there means no demand, not an easy
+    win: live, 'smart reminders' (top-3 ratings 3/0/0) ranked #1 for a habit
+    tracker. Demand terms with a dead SERP are the opposite — users provably type
+    them and nobody serves them — so they must survive."""
+    dead = [{"trackId": 90 + i, "trackName": f"Notify{i} Smart Reminders",
+             "userRatingCount": i, "description": "smart reminders daily",
+             "trackViewUrl": ""} for i in range(3)]
+
+    async def split(request):
+        if "MZSearchHints" in request.url.path:
+            term = request.url.params.get("term", "x")
+            # "daily"/"fast" are niche vocabulary (dead descs / _APPS titles), so
+            # these demand terms clear the relevance gate; stopword modifiers
+            # ("pro", "free") would be rejected there and never reach _verify.
+            body = "".join(f"<string>{term} {s}</string>" for s in ("daily", "fast"))
+            return httpx.Response(200, text=f"<dict>{body}</dict>")
+        if request.url.host == "itunes.apple.com":
+            res = dead if "smart" in request.url.params.get("term", "") else _APPS
+            return httpx.Response(200, json={"results": res})
+        return httpx.Response(200, text=_PAGE)
+
+    eng = AsoEngine(transport=httpx.MockTransport(split), seed_llm=False,
+                    cache_dir=Path(tempfile.mkdtemp()) / "aso")
+    rows = asyncio.run(eng.harvest_seeds(["private browser", "smart reminders"], "us"))
+    kws = [r["kw"] for r in rows]
+    assert "smart reminders" not in kws and "smart" not in kws, \
+        f"dead-SERP supply term survived: {kws}"
+    assert any(r["src"] == "demand" and "smart" in r["kw"] for r in rows), \
+        "a demand term with a dead SERP is the launch jackpot and must survive"
+    assert any("private" in k or "browser" in k for k in kws), \
+        "the guard must not empty the live half of the harvest"
+
+
 # ---- model split: the writer does not need a reasoning model -------------
 
 def _cfg(**kw):
@@ -833,7 +963,7 @@ def test_privacy_agent_costs_a_generation_only_when_data_is_collected():
                 return json.dumps({"dataTypes": [
                     {"dataType": "Email Address", "linkedToIdentity": True,
                      "usedForTracking": False, "purposes": ["App Functionality"]}]})
-            return json.dumps({"titleSuffix": "", "subtitle": "Ad blocker",
+            return json.dumps({"titleSuffix": "", "subtitle": "Ad blocker and VPN",
                                "keywords": "blocker,vpn"})
 
     asyncio.run(run_manufacture(C(), CONCEPT, aso=StubEngine(ROWS)))

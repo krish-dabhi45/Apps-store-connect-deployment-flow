@@ -85,6 +85,12 @@ class JobStore:
         return Job(row[0], Phase(row[1]), Status(row[2]), row[3], row[4],
                    json.loads(row[5]), row[6])
 
+    def list(self) -> list[Job]:
+        """All jobs, most-recently-updated first."""
+        rows = self._c.execute("SELECT * FROM jobs ORDER BY updated_at DESC").fetchall()
+        return [Job(r[0], Phase(r[1]), Status(r[2]), r[3], r[4], json.loads(r[5]), r[6])
+                for r in rows]
+
     def save(self, job: Job) -> None:
         job.updated_at = time.time()
         self._c.execute(

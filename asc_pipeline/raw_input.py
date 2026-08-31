@@ -77,6 +77,12 @@ class AppIdentity(BaseModel):
         # SKU is always the bundle id — no divergence allowed. Any provided sku is
         # overridden, so the two can never drift apart.
         self.sku = self.bundle_id
+        # A blank copyright (dashboard sends "" for an untouched field) must behave
+        # like a missing one: the field default only fires on an absent key, so
+        # coerce empty back to it, else normalize_copyright returns None and
+        # manufacture halts on an input the operator simply left blank.
+        if not self.copyright.strip():
+            self.copyright = DEFAULT_COPYRIGHT
         return self
 
 

@@ -11,6 +11,10 @@ the input.json-driven one this module used to carry.
 from __future__ import annotations
 import re, math
 
+# Deliberately NOT validators.semantic.STOPWORDS. That list decides whether a
+# repeated word wastes a ranking slot; this one is a tuned input to the
+# popularity/opportunity scoring below, and the weights were fitted against it.
+# Merging them would silently re-fit the ranking.
 _STOP = set(("the a an and or for to of in on at by is it as be we our us you your my this that with "
              "app apps free best top get more time can will just all any not new now use from have amp "
              "has are one out who why how but their they them then than into over about most also make "

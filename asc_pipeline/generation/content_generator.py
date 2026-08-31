@@ -26,6 +26,12 @@ _REQUIRED_CONTENT = ("name", "subtitle", "description", "keywords", "promotional
 
 def build_content_user(concept: dict) -> str:
     lines = [
+        # The aggregator ships the REGISTERED app name (concept.app_name), not the
+        # one generated below — so without this line the model writes a subtitle and
+        # keywords that repeat a brand it was never shown, and Apple indexes the
+        # repeat for nothing. Named first because it constrains every other field.
+        f"Registered app name (Apple already indexes it — do NOT reuse its words in "
+        f"subtitle, keywords, or promotionalText): {concept.get('app_name', '')}",
         f"App pitch: {concept.get('pitch', '')}",
         f"Features: {', '.join(concept.get('features', []))}",
         f"Audience: {concept.get('audience', '')}",
@@ -58,24 +64,33 @@ def build_content_user(concept: dict) -> str:
     return "\n".join(lines)
 
 
-def _strip_name_redundant_keywords(keywords: str, name: str) -> str:
-    """Drops keyword tokens that repeat a word already in the app name — App
-    Store search indexes the name, so such a keyword buys no extra discovery
-    and only spends the 100-byte budget.
+def _strip_redundant_keywords(keywords: str, *fields: str) -> str:
+    """Drops keyword tokens whose ROOT already appears in a higher-priority field
+    (the app name, the subtitle, the promotional text) or in an earlier keyword.
 
-    Same rationale as _fit_keywords_to_byte_limit: this is mechanically
-    decidable (word-level set membership, identical logic to
-    semantic.check_keyword_name_redundancy, which the deploy Output Validator
-    enforces as a hard human-halt). Fixing it deterministically here means
-    Agent-1 never ships a redundant keyword that would otherwise dead-end the
-    whole run at the pre-push gate. Never edits or invents a term — only drops.
+    App Store search indexes name + subtitle + keywords as one stemmed bag, so a
+    keyword repeating any of them buys no extra discovery and only spends the
+    100-byte budget. Root-level via semantic.root, the same stemming Apple's own
+    search applies, so "tracker" is dropped when the subtitle says "tracks".
+
+    This is mechanically decidable, so it is fixed here rather than sent back
+    through a repair round trip — an LLM call on manufacture's critical path.
+    Never edits or invents a term: it only drops. Hands back the original if
+    every term collides, so the field is never emptied.
     """
-    if not name or not keywords:
+    if not keywords:
         return keywords
-    name_words = {w.lower() for w in name.split() if w}
-    kept = [tok for tok in keywords.split(",")
-            if not (tok.strip() and tok.strip().lower() in name_words)]
-    return ",".join(kept)
+    seen = {semantic.root(w) for f in fields for w in semantic.words(f)}
+    kept = []
+    for tok in (t.strip() for t in keywords.split(",")):
+        if not tok:
+            continue
+        roots = {semantic.root(w) for w in tok.lower().split()}
+        if roots & seen:
+            continue
+        seen |= roots
+        kept.append(tok)
+    return ",".join(kept) if kept else keywords
 
 
 def _fit_text_to_char_limit(text: str, max_chars: int) -> str:
@@ -175,29 +190,68 @@ def _validate_content(data, concept: dict | None = None) -> tuple[dict, Findings
     # from the registered app_name, and Agent-4a rewrites `subtitle` from
     # SERP-verified terms, so both of Agent-1's values are fallbacks. A fallback
     # trimmed at a word boundary beats one that costs a full regeneration.
+    trimmed = set()
     for _field, _cap in (("promotionalText", limits.PROMOTIONAL_TEXT_MAX_CHARS),
                          ("name", limits.NAME_MAX_CHARS),
                          ("subtitle", limits.SUBTITLE_MAX_CHARS)):
         if isinstance(data.get(_field), str):
-            data[_field] = _fit_text_to_char_limit(data[_field], _cap)
+            fitted = _fit_text_to_char_limit(data[_field], _cap)
+            if fitted != data[_field]:
+                trimmed.add(_field)
+            data[_field] = fitted
     for key, max_chars in _CONTENT_LIMITS.items():
         if isinstance(data.get(key), str):
             eff_max = max_chars - block_reserve if key == "description" else max_chars
             findings += semantic.check_curse_words(f"content.{key}", data[key])
             findings += semantic.check_char_limit(f"content.{key}", data[key], eff_max)
+            # Backstop, not the primary defence: yaml_io scrubs every parsed string
+            # through semantic.scrub, so this can only fire if a value reached the
+            # validator without going through parse_json.
+            findings += semantic.check_llm_noise(f"content.{key}", data[key])
     if isinstance(data.get("keywords"), str):
-        # Strip name-redundant terms first — it frees byte budget, so the
-        # subsequent byte-fit drops fewer (if any) trailing terms.
-        if isinstance(data.get("name"), str):
-            data["keywords"] = _strip_name_redundant_keywords(data["keywords"], data["name"])
+        # Strip redundant terms first — it frees byte budget, so the subsequent
+        # byte-fit drops fewer (if any) trailing terms. Stripped against the
+        # REGISTERED name as well as the generated one, because the registered name
+        # is what the aggregator actually ships.
+        data["keywords"] = _strip_redundant_keywords(
+            data["keywords"], concept.get("app_name", ""), data.get("name", ""),
+            data.get("subtitle", ""), data.get("promotionalText", ""))
         data["keywords"] = _fit_keywords_to_byte_limit(data["keywords"], limits.KEYWORDS_MAX_BYTES)
         findings += semantic.check_curse_words("content.keywords", data["keywords"])
         findings += semantic.check_keywords_bytes("content.keywords", data["keywords"])
+    # No word may appear in two of name / subtitle / keywords / promotionalText.
+    # Apple indexes the first three as ONE bag and builds query combinations across
+    # them, so a repeat costs a ranking slot and buys nothing; promotionalText
+    # renders directly above the description, where a repeat is duplicated visible
+    # copy. keywords cannot fire here — the strip above already removed every
+    # collision — so what is left is prose only the model can rewrite.
+    findings += semantic.check_field_overlap(
+        {**{k: data.get(k, "") for k in semantic.OVERLAP_FIELDS},
+         "name": concept.get("app_name") or data.get("name", "")},
+        prefix="content.")
+    # Apple's caps are a ceiling; leaving them half-spent forfeits search surface
+    # and page real estate. Checked ONLY on fields the trim above did not touch: a
+    # trimmed field is short because we cut it, and failing the model for our own
+    # cut would loop it forever. keywords are exempt — the ASO top-up fills that
+    # budget by machine, from the verified table, so the model never has to.
+    for _field, _floor, _cap in (
+            ("subtitle", limits.SUBTITLE_MIN_CHARS, limits.SUBTITLE_MAX_CHARS),
+            ("promotionalText", limits.PROMOTIONAL_TEXT_MIN_CHARS, limits.PROMOTIONAL_TEXT_MAX_CHARS),
+            ("description", limits.DESCRIPTION_MIN_CHARS, limits.DESCRIPTION_MAX_CHARS)):
+        if _field not in trimmed and isinstance(data.get(_field), str) and data[_field].strip():
+            findings += semantic.check_budget_use(
+                f"content.{_field}", data[_field], _floor, _cap)
     findings += age_rating.validate_age_rating("content.ageRating", data.get("ageRating"))
     # Append only once findings are gathered on the model's own text. The append
     # is idempotent, so a repair-loop retry never stacks two blocks.
     if block and isinstance(data.get("description"), str):
         data["description"] = append_disclosure(data["description"], monetization)
+        # The model was held to 4000 - block_reserve and the block is exactly
+        # block_reserve, so the sum fits by construction — but "by construction" is
+        # what the reserve arithmetic asserts, not what anyone measured. Measure it:
+        # this is the only field whose shipped value is assembled after its check.
+        findings += semantic.check_char_limit(
+            "content.description", data["description"], limits.DESCRIPTION_MAX_CHARS)
     return data, findings
 
 

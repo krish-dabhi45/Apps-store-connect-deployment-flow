@@ -949,13 +949,17 @@ async function loadHistory() {
   try { runs = (await (await fetch("/api/runs")).json()).runs || []; }
   catch { box.innerHTML = `<div class="muted">Could not reach the server.</div>`; return; }
   if (!runs.length) { box.innerHTML = `<div class="muted">No runs yet.</div>`; return; }
-  box.innerHTML = runs.map((r) =>
-    `<button type="button" class="history-row" data-run="${esc(r.run_id)}">` +
-    `<code>${esc(r.bundle_id || "?")}</code> v${esc(r.version || "?")}` +
-    ` · <span class="muted">${esc(r.mode || "")}</span>` +
-    ` · <span class="muted">${esc(r.started_at || r.run_id)}</span></button>`
-  ).join("");
-  box.querySelectorAll(".history-row").forEach((b) =>
+  box.innerHTML = `<div class="card-grid">` + runs.map((r) => {
+    const title = r.mode === "resume"
+      ? `<code>${esc(r.job_id || r.run_id)}</code>`
+      : `<code>${esc(r.bundle_id || "?")}</code> <span class="card-ver">v${esc(r.version || "?")}</span>`;
+    return `<button type="button" class="card-item" data-run="${esc(r.run_id)}">` +
+      `<div class="card-top"><span class="badge badge-${esc(r.mode || "deploy")}">${esc(r.mode || "deploy")}</span>` +
+      `<span class="card-time">${esc(r.started_at || "")}</span></div>` +
+      `<div class="card-title">${title}</div>` +
+      `<div class="card-sub">${esc(r.run_id)}</div></button>`;
+  }).join("") + `</div>`;
+  box.querySelectorAll(".card-item").forEach((b) =>
     (b.onclick = () => watchRun(b.dataset.run)));
 }
 
@@ -963,6 +967,58 @@ if ($("#history-list")) {
   loadHistory();
   const hb = $("#btn-history");
   if (hb) hb.onclick = loadHistory;
+}
+
+/* ---------- resume a halted job ---------- */
+
+async function loadJobs() {
+  const box = $("#jobs-list");
+  if (!box) return;
+  let d;
+  try { d = await (await fetch("/api/jobs")).json(); }
+  catch { box.innerHTML = `<div class="muted">Could not reach the server.</div>`; return; }
+  if (!d.ok) { box.innerHTML = `<div class="muted">${esc(d.message || "Could not load jobs.")}</div>`; return; }
+  const jobs = d.jobs || [];
+  if (!jobs.length) { box.innerHTML = `<div class="muted">No jobs yet.</div>`; return; }
+  const badgeClass = { DONE: "ok", HALTED: "warn", FAILED: "err" };
+  box.innerHTML = `<div class="card-grid">` + jobs.map((j) => {
+    const done = !j.resumable;
+    const err = j.last_error
+      ? `<div class="card-err">${esc(j.last_error.slice(0, 160))}</div>` : "";
+    return `<button type="button" class="card-item" data-job="${esc(j.id)}" ${done ? "disabled" : ""}>` +
+      `<div class="card-top"><span class="badge badge-${badgeClass[j.status] || "muted"}">${esc(j.status)}</span>` +
+      `<span class="card-time">${esc(j.updated_at)}</span></div>` +
+      `<div class="card-title"><code>${esc(j.id)}</code></div>` +
+      `<div class="card-sub">phase: ${esc(j.phase)}${j.attempt_count ? ` · attempt ${esc(j.attempt_count)}` : ""}` +
+      `${done ? "" : " · click to resume"}</div>${err}</button>`;
+  }).join("") + `</div>`;
+  box.querySelectorAll(".card-item[data-job]").forEach((b) =>
+    (b.onclick = () => { $("#resume-job-id").value = b.dataset.job; resumeJob(b.dataset.job); }));
+}
+
+async function resumeJob(jobId) {
+  const id = (jobId || $("#resume-job-id").value || "").trim();
+  if (!id) { banner("Enter a job id to resume, or pick one from the list.", "err"); return; }
+  const btn = $("#btn-resume");
+  if (btn) btn.disabled = true;
+  try {
+    const d = await post(`/api/jobs/${encodeURIComponent(id)}/resume`, {});
+    if (!d.ok) { banner(`✗ ${esc(d.message || "Could not resume.")}`, "err"); return; }
+    if (!d.started) { banner(esc(d.message), "ok"); return; }
+    banner(`✓ ${esc(d.message)}`, "ok");
+    watchRun(d.run_id);
+    loadJobs();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+if ($("#jobs-list")) {
+  loadJobs();
+  const jb = $("#btn-jobs");
+  if (jb) jb.onclick = loadJobs;
+  const rb = $("#btn-resume");
+  if (rb) rb.onclick = () => resumeJob();
 }
 
 const submitReviewBtn = $("#btn-submit-review");

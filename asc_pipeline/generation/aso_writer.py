@@ -18,8 +18,9 @@ because each is mechanically decidable and a repair round trip is an LLM call on
 manufacture's critical path:
   - keyword terms outside the verified table / description are DROPPED (an
     unverified keyword is exactly what Agent-4 exists to prevent),
-  - terms repeating a word in the composed name are dropped (Apple already
-    indexes the name; the repeat only spends the 100-byte budget),
+  - keyword terms repeating a ROOT already in the name, the subtitle, or an
+    earlier keyword are dropped: Apple stems the field, so "browse"/"browser"/
+    "browsing" are one query and shipping all three wastes the 100-byte budget,
   - the 100-byte cap is enforced by dropping trailing terms.
 Length of titleSuffix and subtitle stays in the repair loop: they are 26/30-char
 creative fields where a machine trim produces a mangled phrase, and the model
@@ -33,7 +34,6 @@ exhausted repair loop or an empty keyword table falls back to them and logs.
 from __future__ import annotations
 
 import logging
-import re
 
 from ..validators import limits, semantic
 from .agent_loop import Findings, LLMClient, run_agent
@@ -99,7 +99,7 @@ def build_writer_user(description: str, rows: list[dict], app_name: str) -> str:
         f"JSON with titleSuffix, subtitle, keywords:")
 
 
-def _validate_aso(data, app_name: str = "") -> tuple[dict, Findings]:
+def _validate_aso(data, app_name: str = "", rows: list[dict] | None = None) -> tuple[dict, Findings]:
     if not isinstance(data, dict):
         return {}, [semantic.Finding("agent4a_aso", "not_object", "expected a JSON object")]
     findings: Findings = []
@@ -116,18 +116,30 @@ def _validate_aso(data, app_name: str = "") -> tuple[dict, Findings]:
     findings += semantic.check_char_limit("aso.subtitle", data["subtitle"], limits.SUBTITLE_MAX_CHARS)
     for key in ("titleSuffix", "subtitle", "keywords"):
         findings += semantic.check_curse_words(f"aso.{key}", data[key])
+        findings += semantic.check_llm_noise(f"aso.{key}", data[key])
     # The subtitle is the one field a machine cannot de-duplicate without mangling
     # the prose, so a word it shares with the title (brand + suffix) is fixed by
     # the model, not stripped. Apple indexes title and subtitle together, so the
     # repeat is a wasted, visible slot. Keyword overlap is NOT checked here — it is
     # dropped deterministically in the node, no round trip.
-    reserved = {_stem(w) for w in _words(app_name) | _words(data["titleSuffix"])}
-    dupes = sorted({w for w in _words(data["subtitle"]) if _stem(w) in reserved})
-    if dupes:
-        findings.append(semantic.Finding(
-            "aso.subtitle", "repeats_title",
-            f"subtitle repeats title word(s) {', '.join(dupes)} — Apple indexes the "
-            f"title and subtitle together, so rewrite the subtitle with different keywords"))
+    findings += semantic.check_field_overlap(
+        {"name": f"{app_name} {data['titleSuffix']}", "subtitle": data["subtitle"]}, prefix="aso.")
+    # Under-spending the subtitle is the quiet way to lose the ranking. It is the
+    # second-heaviest field Apple indexes and it cannot be topped up by machine
+    # the way keywords can (that would mangle the prose), so the floor is the
+    # model's to meet.
+    if data["subtitle"].strip():
+        findings += semantic.check_budget_use(
+            "aso.subtitle", data["subtitle"], limits.SUBTITLE_MIN_CHARS, limits.SUBTITLE_MAX_CHARS)
+        # ...and it has to spend those characters on terms that actually rank. A
+        # subtitle of readable English carrying none of the SERP-verified terms is
+        # 30 characters of the second-heaviest ranking field spent on nothing.
+        ranked = {r_ for row in (rows or [])[:_TABLE_ROWS] for r_ in semantic.content_roots(row["kw"])}
+        if ranked and not (semantic.content_roots(data["subtitle"]) & ranked):
+            findings.append(semantic.Finding(
+                "aso.subtitle", "no_ranked_term",
+                "carries none of the verified KEYWORDS terms — rewrite it around at "
+                "least one of them (not one already used in the title)"))
     return data, findings
 
 
@@ -150,12 +162,11 @@ def compose_name(app_name: str, title_suffix: str) -> str:
     return f"{app_name}: {clipped}" if len(clipped) >= 4 else app_name
 
 
-def _stem(word: str) -> str:
-    """Crude singular form. Apple stems the keyword field and the prompt asks for
-    singulars, but the source text is full of plurals ("blocks trackers"), so a
-    literal set match would reject `tracker` as unverified. Trailing -s only: real
-    stemming would start conflating unrelated terms."""
-    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+# Word machinery lives in validators/semantic so the pre-push Output Validator
+# applies the same stemming this node does. Aliased, not re-implemented.
+_stem = semantic.stem      # verification matching: is this term in the table?
+_root = semantic.root      # de-duplication: Apple stems the keyword field
+_words = semantic.words    # raw words, no stopword or length filter
 
 
 def _drop_unverified(keywords: str, rows: list[dict], description: str) -> str:
@@ -204,27 +215,30 @@ def _snap_to_shortlist(suffix: str, rows: list[dict], app_name: str) -> str:
     return cands[0]["kw"].title()
 
 
-def _words(text: str) -> set[str]:
-    """Every word as written — no stopword list, no length floor. Used for
-    exclusion sets, where dropping "ad", "tv", "ai" or "vpn" is the bug."""
-    return set(re.findall(r"[a-z0-9]+", (text or "").lower()))
-
-
 def _dedupe_against(keywords: str, *fields: str) -> str:
-    """Drop any keyword token that repeats a word already carried by a
-    higher-priority field (the composed name, the subtitle). Apple indexes
-    name + subtitle + keywords as one bag, so a word repeated across them spends a
-    slot on a query the app already ranks for.
+    """Drop any keyword token whose root already appeared — in a higher-priority
+    field (the composed name, the subtitle) OR in an earlier-kept keyword. Apple
+    indexes name + subtitle + keywords as one stemmed bag, so both a cross-field
+    repeat AND a within-field variant ("browse", "browser", "browsing") spend
+    extra slots on a single query.
 
-    Stemmed and word-level, matching _topup_keywords: "tracker" is dropped when the
-    subtitle says "trackers", and a multi-word token is dropped if ANY of its words
-    is already used. Never hands back an empty field — if every term collides, the
-    original is kept for the byte-fit/top-up steps to work on rather than shipping
-    an empty keyword field.
+    Root-level via _root, so "browser" is dropped when "browse" is already in, and
+    "tracker" when the subtitle says "trackers". A multi-word token is dropped if
+    ANY of its words collides. The first occurrence of each root wins — for the
+    keyword list that is the model's own order (told to lead with the strongest),
+    and for rows it is opportunity order. Never hands back an empty field: if every
+    term collides, the original is kept for the byte-fit/top-up steps to work on.
     """
-    used = {_stem(w) for f in fields for w in _words(f)}
-    kept = [t for t in (x.strip() for x in keywords.split(",")) if t
-            and not any(_stem(w) in used for w in t.lower().split())]
+    seen = {_root(w) for f in fields for w in _words(f)}
+    kept = []
+    for t in (x.strip() for x in keywords.split(",")):
+        if not t:
+            continue
+        roots = {_root(w) for w in t.lower().split()}
+        if roots & seen:
+            continue
+        seen |= roots
+        kept.append(t)
     return ",".join(kept) if kept else keywords
 
 
@@ -243,19 +257,69 @@ def _topup_keywords(keywords: str, rows: list[dict], name: str, subtitle: str,
     # NOT _toks here: it drops stopwords and anything under 3 characters, so a name
     # of "Acme: Ad Blocker" would leave "ad" un-excluded and the top-up would spend
     # budget re-adding a word Apple already indexes from the name. Raw words only.
-    used = {_stem(w) for w in _words(name) | _words(subtitle)}
+    # _root, not _stem: Apple stems the field, so a top-up must not add "browser"
+    # when the keywords already carry "browse".
+    used = {_root(w) for w in _words(name) | _words(subtitle)}
     terms = [t for t in (x.strip() for x in keywords.split(",")) if t]
-    used |= {_stem(w) for t in terms for w in t.lower().split()}
+    used |= {_root(w) for t in terms for w in t.lower().split()}
     out = ",".join(terms)
     for r in rows:
         for word in r["kw"].lower().split():
-            if _stem(word) in used or len(word) < 2:
+            if _root(word) in used or len(word) < 2:
                 continue
             candidate = f"{out},{word}" if out else word
             if len(candidate.encode("utf-8")) > max_bytes:
                 continue
-            out, _ = candidate, used.add(_stem(word))
+            out, _ = candidate, used.add(_root(word))
     return out
+
+
+def _fits(name: str, subtitle: str, keywords: str) -> Findings:
+    """Re-check Apple's HARD caps on the values this node COMPOSED, not the ones
+    the model wrote.
+
+    compose_name, _dedupe_against, the byte-fit and the top-up each guard their
+    own cap, but the listing that ships is the combination of all four, and no
+    validator ever saw that combination — the repair loop only inspected raw model
+    output. A breach here is a bug in this file rather than a bad generation, so it
+    degrades to Agent-1's already-validated fields instead of handing Apple an
+    over-length value.
+
+    Caps only. Cross-field overlap is deliberately NOT fatal here: _dedupe_against
+    hands back the original list when every term collides ("never an empty keyword
+    field"), so an overlap at this point is that documented escape hatch, not a
+    breach — the node logs it instead.
+    """
+    return (semantic.check_char_limit("aso_listing.name", name, limits.NAME_MAX_CHARS)
+            + semantic.check_char_limit("aso_listing.subtitle", subtitle, limits.SUBTITLE_MAX_CHARS)
+            + semantic.check_keywords_bytes("aso_listing.keywords", keywords)
+            + semantic.check_llm_noise("aso_listing.name", name)
+            + semantic.check_llm_noise("aso_listing.subtitle", subtitle)
+            + semantic.check_llm_noise("aso_listing.keywords", keywords))
+
+
+def _fallback(content: dict, rows: list[dict]) -> dict:
+    """Keep Agent-1's three fields — but spend the keyword budget before shipping.
+
+    Agent-1 has no access to the verified table, so its keyword field is whatever
+    it guessed and is routinely a fraction of the 100 bytes. The ranked rows exist
+    either way, so topping up from them costs nothing and is the difference between
+    ranking for eight queries and ranking for twenty. Nothing is invented: every
+    added word comes from the same SERP-verified table the writer was given.
+    """
+    name = content.get("name", "")
+    subtitle = content.get("subtitle", "")
+    keywords = content.get("keywords", "")
+    if not rows:
+        return {}
+    keywords = _dedupe_against(keywords, name, subtitle)
+    keywords = _fit_keywords_to_byte_limit(keywords, limits.KEYWORDS_MAX_BYTES)
+    keywords = _topup_keywords(keywords, rows, name, subtitle, limits.KEYWORDS_MAX_BYTES)
+    if keywords == content.get("keywords", "") or semantic.check_keywords_bytes("k", keywords):
+        return {}
+    log.info("agent4a_aso_writer: keeping Agent-1 name/subtitle, keywords topped up to %d bytes",
+             len(keywords.encode("utf-8")))
+    return {"aso_listing": {"name": name, "subtitle": subtitle, "keywords": keywords}}
 
 
 def make_agent4a_aso_writer(client: LLMClient, max_attempts: int, temperature: float | None = None):
@@ -271,13 +335,13 @@ def make_agent4a_aso_writer(client: LLMClient, max_attempts: int, temperature: f
             client, "agent4a_aso_writer", ASO_WRITER,
             build_writer_user(description, rows, app_name),
             temperature, max_attempts,
-            lambda data: _validate_aso(data, app_name))
+            lambda data: _validate_aso(data, app_name, rows))
         if value is None:
             # NOT a Finding: Agent-1's fields already passed the same validators,
             # so the run ships them rather than halting on a failed optimisation.
             log.warning("agent4a_aso_writer: repair exhausted (%s) — keeping Agent-1's "
                         "name/subtitle/keywords", feedback)
-            return {}
+            return _fallback(content, rows)
         name = compose_name(app_name, _snap_to_shortlist(value["titleSuffix"], rows, app_name))
         subtitle = value["subtitle"]
         keywords = _drop_unverified(value["keywords"], rows, description)
@@ -286,7 +350,28 @@ def make_agent4a_aso_writer(client: LLMClient, max_attempts: int, temperature: f
         keywords = _fit_keywords_to_byte_limit(keywords, limits.KEYWORDS_MAX_BYTES)
         keywords = _topup_keywords(keywords, rows, name, subtitle,
                                    limits.KEYWORDS_MAX_BYTES)
-        log.info("agent4a_aso_writer: name=%r subtitle=%r keywords=%d bytes",
-                 name, subtitle, len(keywords.encode("utf-8")))
+        breaches = _fits(name, subtitle, keywords)
+        if breaches:
+            log.error("agent4a_aso_writer: composed listing failed its own gate (%s) — "
+                      "keeping Agent-1's fields",
+                      "; ".join(f"{f.field}:{f.message}" for f in breaches))
+            return _fallback(content, rows)
+        log.info("agent4a_aso_writer: name=%r subtitle=%r keywords=%d/%d bytes",
+                 name, subtitle, len(keywords.encode("utf-8")), limits.KEYWORDS_MAX_BYTES)
+        # _snap_to_shortlist can swap in a different title term AFTER the subtitle
+        # was validated against the old one, so the shipped trio can still share a
+        # word even though every step guarded its own. Not worth a regeneration —
+        # the ranking cost is one duplicated slot — but it must not be silent.
+        for f in semantic.check_field_overlap(
+                {"name": name, "subtitle": subtitle, "keywords": keywords}, prefix="aso_listing."):
+            log.warning("agent4a_aso_writer: %s", f.message)
+        if semantic.check_budget_use("aso_listing.keywords", keywords,
+                                     limits.KEYWORDS_MIN_BYTES, limits.KEYWORDS_MAX_BYTES,
+                                     unit="bytes"):
+            # A thin harvest, not a defect — the top-up already spent every ranked
+            # term it had. Logged so a chronically dry storefront is visible.
+            log.warning("agent4a_aso_writer: only %d of %d keyword bytes spent — the verified "
+                        "table had nothing else to add", len(keywords.encode("utf-8")),
+                        limits.KEYWORDS_MAX_BYTES)
         return {"aso_listing": {"name": name, "subtitle": subtitle, "keywords": keywords}}
     return node

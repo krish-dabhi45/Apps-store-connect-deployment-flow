@@ -214,10 +214,10 @@ def test_standard_privacy_label_is_in_every_plan():
         uses_non_exempt_encryption=False, manual_submit=True, skip_session=False)
     assert plan["privacy_usages"] == STANDARD_PRIVACY_USAGES
     by_type = {u["dataType"]: u for u in plan["privacy_usages"]}
-    assert by_type["Device ID"]["usedForTracking"] and by_type["Device ID"]["linkedToIdentity"]
-    assert by_type["Advertising Data"]["purposes"] == ["Third-Party Advertising"]
+    assert by_type["Device ID"]["usedForTracking"] and not by_type["Device ID"]["linkedToIdentity"]
+    assert by_type["Advertising Data"]["purposes"] == ["Analytics", "Third-Party Advertising"]
     assert not by_type["Performance Data"]["linkedToIdentity"]
-    assert by_type["Performance Data"]["purposes"] == ["Analytics"]
+    assert by_type["Performance Data"]["purposes"] == ["Third-Party Advertising", "Analytics"]
 
 
 def test_app_specific_privacy_adds_to_standard_never_replaces():
@@ -240,8 +240,10 @@ def test_app_specific_privacy_adds_to_standard_never_replaces():
     assert set(by_type) == {"Device ID", "Advertising Data", "Performance Data", "Photos or Videos"}
     assert by_type["Photos or Videos"]["purposes"] == ["App Functionality"]
     device = by_type["Device ID"]
-    assert device["linkedToIdentity"] and device["usedForTracking"]
-    assert device["purposes"] == ["Third-Party Advertising", "App Functionality"]
+    # tracking=False in the input must not weaken the standard's tracking=True;
+    # linked stays False (both the standard and the input say False).
+    assert device["usedForTracking"] and not device["linkedToIdentity"]
+    assert device["purposes"] == ["Analytics", "Third-Party Advertising", "App Functionality"]
 
 
 def test_standard_label_expands_to_valid_iris_records():
@@ -251,10 +253,15 @@ def test_standard_label_expands_to_valid_iris_records():
 
     records = set(privacy_catalog.usage_records(privacy_catalog.STANDARD_PRIVACY_USAGES))
     assert records == {
-        ("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_LINKED_TO_YOU"),
+        ("DEVICE_ID", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU"),
+        ("DEVICE_ID", "ANALYTICS", "DATA_USED_TO_TRACK_YOU"),
+        ("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_NOT_LINKED_TO_YOU"),
         ("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU"),
+        ("ADVERTISING_DATA", "ANALYTICS", "DATA_LINKED_TO_YOU"),
+        ("ADVERTISING_DATA", "ANALYTICS", "DATA_USED_TO_TRACK_YOU"),
         ("ADVERTISING_DATA", "THIRD_PARTY_ADVERTISING", "DATA_LINKED_TO_YOU"),
         ("ADVERTISING_DATA", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU"),
+        ("PERFORMANCE_DATA", "THIRD_PARTY_ADVERTISING", "DATA_NOT_LINKED_TO_YOU"),
         ("PERFORMANCE_DATA", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU"),
     }
 

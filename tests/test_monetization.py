@@ -96,9 +96,22 @@ def test_append_is_idempotent_on_the_heading():
 # ---- content validation ---------------------------------------------------
 
 def _good_content(**over):
+    # Compliant with the FLOORS as well as the caps, and with no word shared
+    # between name/subtitle/keywords/promotionalText — a stub listing is no longer
+    # a passing generation, so a fixture standing in for one cannot be a stub.
     d = {"name": "Acme Pro", "subtitle": "Edit faster every day",
-         "description": "Edit photos fast.\n\nFEATURES\n- filters",
-         "keywords": "editor,filter", "promotionalText": "Now with dark mode.",
+         "description": ("Trim a photo, fix the light, and post it before the "
+                         "moment is stale.\n\nFEATURES\n"
+                         "- Pull detail back out of a blown sky\n"
+                         "- Straighten a horizon by dragging it level\n"
+                         "- Batch the same look across a whole card\n"
+                         "- Send a 16-bit TIFF to a print lab, or a small JPEG to a "
+                         "group chat\n\n") + ("Made for people who shoot more than "
+                         "they sort. " * 12).strip(),
+         "keywords": "retouch,collage,exposure",
+         "promotionalText": "Dark mode arrives, and the sliders now respond while "
+                            "you drag instead of after you let go. Nothing leaves "
+                            "the handset.",
          "whatsNew": "- added dark mode", "ageRating": default_age_rating()}
     d.update(over)
     return d

@@ -1,7 +1,7 @@
 {
  "app": {
-  "bundle_id": "mv.caloriestracker.app",
-  "sku": "mv.caloriestracker.app",
+  "bundle_id": "test.ai.caloriestracer.app",
+  "sku": "test.ai.caloriestracer.app",
   "primary_category": "UTILITIES",
   "version_string": "1.0.0",
   "copyright": "2026 Beetonz Infotech",

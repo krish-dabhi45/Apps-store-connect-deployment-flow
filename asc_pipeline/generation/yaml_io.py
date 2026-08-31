@@ -11,49 +11,24 @@ output is a wall of thinking prose with the real JSON only at the very end.
 `_extract_json` recovers the answer from that, which turns a guaranteed
 repair-loop failure into a first-attempt success.
 
-Parsing is only half of it. `_clean` then scrubs the parsed VALUES — chat-template
-control tokens, `</think>` delimiters, zero-width characters, stray newlines — so
-no agent hands artifacts to its validator, and nothing that reaches Apple contains
-a token the model was never supposed to emit.
+Parsing is only half of it. `_clean` then scrubs the parsed VALUES via
+`validators.semantic.scrub` — chat-template control tokens, `</think>` delimiters,
+zero-width characters, literal `\\n` escapes, and the LLM typography (em-dashes,
+smart quotes, ellipses) — so no agent hands artifacts to its validator, and nothing
+that reaches Apple contains a character the model was never supposed to emit.
 """
 
 from __future__ import annotations
 
 import json
-import re
 
 import yaml
+
+from ..validators import semantic
 
 
 class YamlParseError(ValueError):
     pass
-
-
-# Junk that survives inside the parsed VALUES, not around them — `_extract_json`
-# recovers the object from surrounding prose, but whatever the model wrote inside
-# a string is handed to the validator as-is. A chat template's own control tokens
-# routinely land there, and on a reasoning model so do the think delimiters.
-# Every one of them is a character Apple would publish verbatim, and each one
-# also spends the 30-char name/subtitle budget — a stray "<|im_end|>" is 10 of
-# the 30, enough to fail check_char_limit and pay a full regeneration.
-_JUNK = re.compile(
-    r"<\|[^|>]{0,64}\|>"                          # <|im_end|>, <|eot_id|>, <|endoftext|>
-    r"|</?(?:think|thinking|reasoning|answer|response)>"  # reasoning delimiters
-    r"|[\u200b-\u200f\u202a-\u202e\u2028\u2029\ufeff]"         # zero-width, bidi marks, BOM, LS/PS
-    r"|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"          # C0 controls, keeping \t \n \r
-)
-# Models double-escape under structured output, so a line break arrives as the
-# two characters \ and n inside an already-parsed string. Apple prints that
-# literally. Turn it back into the break the model meant.
-# ponytail: this also rewrites a literal backslash-n inside prose, so a
-# Windows path would be mangled. No App Store metadata field carries one;
-# make it per-field opt-in if that ever changes.
-_ESCAPED_NL = re.compile(r"\\r\\n|\\n|\\r")
-# Apple's only genuinely multi-line metadata. Everything else — name, subtitle,
-# keywords, promotionalText, titleSuffix, every enum and date — is one line, so a
-# newline in it is model noise, never intent. Listing the exceptions rather than
-# the rule means a new single-line field is clean by default.
-_MULTILINE = frozenset({"description", "whatsNew", "reviewNotes"})
 
 
 def _clean(value, key: str | None = None):
@@ -61,8 +36,9 @@ def _clean(value, key: str | None = None):
 
     Runs on the way out of `parse_json`, so it covers every agent — Agent-1,
     the ASO writer, the privacy mapper — instead of each validator re-doing it.
-    Whitespace is collapsed for single-line fields only; `description` keeps its
-    paragraphs, which is the whole point of a 4000-char field.
+    The rules themselves live in validators/semantic.scrub, because the pre-push
+    Output Validator has to assert the same thing (semantic.check_llm_noise) on
+    values that were composed after parse time. One definition, both call sites.
     """
     if isinstance(value, dict):
         return {k: _clean(v, k) for k, v in value.items()}
@@ -70,12 +46,7 @@ def _clean(value, key: str | None = None):
         return [_clean(v, key) for v in value]
     if not isinstance(value, str):
         return value
-    text = _JUNK.sub("", _ESCAPED_NL.sub("\n", value)).replace("\r\n", "\n").replace("\r", "\n")
-    if key in _MULTILINE:
-        # Collapse runs of blank lines, trim each line, keep paragraph breaks.
-        lines = [ln.strip() for ln in text.split("\n")]
-        return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
-    return " ".join(text.split())
+    return semantic.scrub(value, multiline=key in semantic.MULTILINE_FIELDS)
 
 
 def parse_json(text: str) -> dict | list:

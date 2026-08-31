@@ -3,6 +3,7 @@
     asc-pipeline                 start the dashboard
     asc-pipeline setup           interactive first-time config
     asc-pipeline run  --input f  validate -> manufacture -> deploy
+    asc-pipeline resume --job id continue a halted deploy from stored state
     asc-pipeline submit --job id create review submission
     asc-pipeline update          pull latest from GitHub
     asc-pipeline --version       print version
@@ -202,8 +203,14 @@ def _update() -> int:
 def _store_submission(submission: dict, pi: PipelineInput) -> Path:
     """Write the manufactured submission where the dashboard reads it back from
     (output/<bundle>-<version>.json). Also emits the "submission stored:" stage
-    marker the dashboard's run tracker watches for."""
-    out = Path("output") / f"{pi.app.bundle_id}-{pi.app.version_string}.json"
+    marker the dashboard's run tracker watches for.
+
+    Anchored to APP_HOME, not cwd: a bare Path("output") wrote next to wherever
+    the process was launched, so running `run` from the repo (or any dir other
+    than ~/.asc-pipeline) silently dropped the file somewhere the dashboard never
+    reads. APP_HOME is the same base _ensure_home() creates and _dashboard()
+    chdirs into, so writer and read-back now agree regardless of cwd."""
+    out = APP_HOME / "output" / f"{pi.app.bundle_id}-{pi.app.version_string}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(submission, indent=2, ensure_ascii=False) + "\n")
     log.info("submission stored: %s", out)
@@ -335,6 +342,47 @@ async def _run(cfg: Config, input_path: str, dry_run: bool,
     return EXIT_OK
 
 
+async def _resume(cfg: Config, job_id: str, submit: bool, wait: bool) -> int:
+    """Continue a halted/failed deploy job from its stored state — no
+    re-manufacture. The job row already holds the shaped plan, bundle id, and any
+    resolved app_id, so this just feeds them back through deploy_stage, which
+    rewinds to the first phase and re-runs the idempotent phase handlers."""
+    cfg.validate_runtime()
+    store = JobStore(cfg.job_db_path)
+    job = store.get(job_id)
+    if job is None:
+        log.error("no job %s", job_id)
+        return EXIT_ERROR
+    plan = job.payload.get("plan")
+    bundle_id = job.payload.get("bundle_id")
+    if not plan or not bundle_id:
+        log.error("job %s has no stored plan to resume (payload missing plan/bundle_id)", job_id)
+        return EXIT_ERROR
+
+    asc = build_asc_client(cfg)
+    session = SessionAuth(cfg.apple_id, session_state_path(cfg))
+    try:
+        job = await deploy_stage(plan, bundle_id, store, build_handlers(asc, session),
+                                 cfg.deploy_max_attempts_per_phase,
+                                 job_id=job_id, app_id=job.payload.get("app_id"))
+    finally:
+        await asc.aclose()
+
+    if not job_succeeded(job):
+        log.error("DEPLOY %s at phase %s: %s", job.status, job.phase, job.last_error)
+        log.error("resume with the same command once the cause is fixed (job %s)", job.id)
+        return EXIT_DEPLOY
+
+    log.info("deploy ok: job=%s version=%s", job.id, job.payload.get("version_id"))
+    if submit:
+        return await _submit_after_deploy(cfg, job, wait)
+    if job.payload.get("plan", {}).get("manual_submit"):
+        print(f"\nMetadata pushed and verified. MANUAL SUBMIT GATE.\n"
+              f"Review in App Store Connect, then run:\n"
+              f"    asc-pipeline submit --job {job.id} --wait\n")
+    return EXIT_OK
+
+
 async def _submit(cfg: Config, job_id: str, wait: bool) -> int:
     cfg.validate_runtime()
     store = JobStore(cfg.job_db_path)
@@ -438,6 +486,13 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--wait", action="store_true",
                        help="with --submit, wait for a PROCESSING build to finish before submitting")
 
+    p_res = sub.add_parser("resume", help="continue a halted deploy job from its stored state")
+    p_res.add_argument("--job", required=True)
+    p_res.add_argument("--submit", action="store_true",
+                       help="on success, also create the review submission")
+    p_res.add_argument("--wait", action="store_true",
+                       help="with --submit, wait for a PROCESSING build to finish before submitting")
+
     p_sub = sub.add_parser("submit", help="create the review submission for a deployed job")
     p_sub.add_argument("--job", required=True)
     p_sub.add_argument("--wait", action="store_true")
@@ -461,7 +516,7 @@ def main(argv: list[str] | None = None) -> int:
         return _update()
 
     cfg = None
-    if args.cmd in ("run", "submit"):
+    if args.cmd in ("run", "submit", "resume"):
         cfg = _load_config_or_exit()
         if cfg is None:
             return EXIT_ERROR
@@ -471,6 +526,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "run":
         return asyncio.run(_run(cfg, args.input, args.dry_run,
                                 submit=args.submit, wait=args.wait))
+    if args.cmd == "resume":
+        return asyncio.run(_resume(cfg, args.job, submit=args.submit, wait=args.wait))
     if args.cmd == "submit":
         return asyncio.run(_submit(cfg, args.job, args.wait))
     if args.cmd == "validate-input":
