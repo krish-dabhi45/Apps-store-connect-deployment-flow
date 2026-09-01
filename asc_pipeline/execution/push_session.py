@@ -37,6 +37,15 @@ async def _push_usages(cookie: str, app_id: str,
         # old wipe, since create only fills what's missing.
         target = set(records)
         existing = dict(await client.list_data_usages(app_id))  # id -> triple
+        # Observed live: Iris can return the records WITHOUT relationship linkage
+        # even with ?include, so every triple parses (None, None, None), the diff
+        # can't see what a record is, and it degenerates to delete-what-we-can +
+        # create-the-rest. That still converges because of the two 409 tolerances
+        # below — but say so in the log instead of pretending a real diff ran.
+        if existing and all(t == (None, None, None) for t in existing.values()):
+            log.warning("privacy: Iris returned no relationship linkage for %d "
+                        "records — cannot diff, reconciling by delete+create with "
+                        "conflict tolerance", len(existing))
         deleted = 0
         for usage_id, triple in existing.items():
             if triple in target:
@@ -45,15 +54,31 @@ async def _push_usages(cookie: str, app_id: str,
                 await client.delete_data_usage(usage_id)
                 deleted += 1
             except IrisApiError as e:
-                # Un-deletable tracking record outside the target label: leaving
-                # it only strengthens the published label, so skip, don't halt.
-                if e.status != 409 or "track" not in (e.detail() or "").lower():
+                if e.status != 409:
                     raise
+                # Apple refuses some deletes (tracking records once a binary
+                # declares ATT). Leaving the record is always safe: if it belongs
+                # to the label anyway, the matching create below answers 409
+                # "already exists" and is treated as present; if it is stale, an
+                # extra record only over-declares, never under-declares.
+                log.info("privacy: delete refused for %s — left in place (%s)",
+                         usage_id, e.detail() or e)
         missing = target - set(existing.values())
+        created = 0
         for category_id, purpose_id, protection_id in missing:
-            await client.create_data_usage(app_id, category_id, purpose_id, protection_id)
+            try:
+                await client.create_data_usage(app_id, category_id, purpose_id, protection_id)
+                created += 1
+            except IrisApiError as e:
+                if e.status != 409 or "already exists" not in (e.detail() or "").lower():
+                    raise
+                # The record is already on the label (invisible to the diff when
+                # linkage is missing, or kept by a refused delete) — that IS the
+                # desired end state, so a duplicate-create conflict is success.
+        # unchanged = target records already present (diffed as present, or the
+        # create came back "already exists")
         log.info("privacy: %d records unchanged, %d deleted, %d created",
-                 len(target) - len(missing), deleted, len(missing))
+                 len(target) - created, deleted, created)
         state_id, _ = await client.data_usage_publish_state(app_id)
         await client.set_data_usage_published(state_id, True)
     finally:

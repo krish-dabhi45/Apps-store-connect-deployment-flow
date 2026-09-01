@@ -153,10 +153,11 @@ def test_list_data_usages_handles_null_relationship_data():
 # 3. Diff reconcile in _push_usages — real function, fake IrisClient.
 # ---------------------------------------------------------------------------
 class FakeIris:
-    """Records deletes/creates/publish; scriptable delete failures by usage id."""
-    def __init__(self, existing, delete_raises=None):
+    """Records deletes/creates/publish; scriptable delete/create failures."""
+    def __init__(self, existing, delete_raises=None, create_raises=None):
         self._existing = existing            # [(id, triple)]
         self._delete_raises = delete_raises or {}   # id -> IrisApiError
+        self._create_raises = create_raises or {}   # triple -> IrisApiError
         self.deleted, self.created, self.published = [], [], None
 
     def __call__(self, cookie):              # stands in for IrisClient(cookie)
@@ -172,6 +173,8 @@ class FakeIris:
         self.deleted.append(usage_id)
 
     async def create_data_usage(self, app_id, c, p, prot):
+        if (c, p, prot) in self._create_raises:
+            raise self._create_raises[(c, p, prot)]
         self.created.append((c, p, prot))
 
     async def data_usage_publish_state(self, app_id):
@@ -232,13 +235,14 @@ def test_409_tracking_delete_is_skipped_not_fatal():
     assert fake.published is True      # deploy still completes
 
 
-def test_409_non_tracking_delete_still_raises():
-    # A 409 that is NOT the tracking guard must NOT be swallowed.
+def test_any_409_delete_is_skipped_not_fatal():
+    # Apple refuses some deletes with 409s whose wording varies; any 409 delete is
+    # skipped (an undeleted record only over-declares), never a halt.
     fake = FakeIris(
         existing=[("x", ("NAME", "APP_FUNCTIONALITY", "DATA_LINKED_TO_YOU"))],
         delete_raises={"x": _err(409, "Some other conflict.")})
-    with pytest.raises(IrisApiError):
-        _run_push(fake, [("DEVICE_ID", "ANALYTICS", "DATA_USED_TO_TRACK_YOU")])
+    _run_push(fake, [("DEVICE_ID", "ANALYTICS", "DATA_USED_TO_TRACK_YOU")])
+    assert fake.deleted == [] and fake.published is True
 
 
 def test_500_delete_still_raises():
@@ -247,6 +251,51 @@ def test_500_delete_still_raises():
         delete_raises={"x": _err(500, "Your app indicates that you track users.")})
     with pytest.raises(IrisApiError):   # right message but wrong status -> not skipped
         _run_push(fake, [("DEVICE_ID", "ANALYTICS", "DATA_USED_TO_TRACK_YOU")])
+
+
+def test_create_conflict_already_exists_is_success():
+    # A create answered 409 "already exists" means the desired record is on the
+    # label — success, not a halt.
+    tr = ("DEVICE_ID", "ANALYTICS", "DATA_USED_TO_TRACK_YOU")
+    fake = FakeIris(existing=[],
+                    create_raises={tr: _err(409,
+                        "A data usage with category DEVICE_ID, purpose ANALYTICS and "
+                        "data protection DATA_USED_TO_TRACK_YOU already exists.")})
+    _run_push(fake, [tr, ("DEVICE_ID", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU")])
+    assert fake.created == [("DEVICE_ID", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU")]
+    assert fake.published is True
+
+
+def test_create_conflict_other_detail_still_raises():
+    tr = ("DEVICE_ID", "ANALYTICS", "DATA_USED_TO_TRACK_YOU")
+    fake = FakeIris(existing=[], create_raises={tr: _err(409, "Some other conflict.")})
+    with pytest.raises(IrisApiError):
+        _run_push(fake, [tr])
+
+
+def test_live_failure_replay_missing_linkage_converges():
+    """Regression for the observed live halt: Iris returned records WITHOUT
+    relationship linkage, so every existing triple parsed (None, None, None) and
+    the diff saw nothing as present. Two deletes succeeded, one was refused
+    (tracking, 409), and the re-create of the kept record answered 409 'already
+    exists'. The push must ride through all of it and publish."""
+    kept = ("DEVICE_ID", "ANALYTICS", "DATA_USED_TO_TRACK_YOU")
+    target = [kept,
+              ("DEVICE_ID", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU"),
+              ("ADVERTISING_DATA", "ANALYTICS", "DATA_LINKED_TO_YOU")]
+    fake = FakeIris(
+        existing=[("u1", (None, None, None)),   # linkage missing on every record
+                  ("u2", (None, None, None)),
+                  ("u3", (None, None, None))],
+        delete_raises={"u3": _err(409, "Your app indicates that you track users.")},
+        create_raises={kept: _err(409,
+            "A data usage with category DEVICE_ID, purpose ANALYTICS and data "
+            "protection DATA_USED_TO_TRACK_YOU already exists.")})
+    _run_push(fake, target)
+    assert fake.deleted == ["u1", "u2"]                    # what Apple allowed
+    assert kept not in fake.created                        # conflict -> present
+    assert set(fake.created) == set(target) - {kept}       # the rest created
+    assert fake.published is True                          # and it PUBLISHED
 
 
 def test_stale_linked_device_id_gets_deleted_when_apple_allows():
