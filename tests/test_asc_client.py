@@ -260,6 +260,49 @@ def test_concurrency_is_capped():
     assert peak["max"] <= 3, f"cap of 3 exceeded: {peak['max']} in flight"
 
 
+def test_find_subscription_in_app_searches_every_group():
+    """A subscription's productId is unique per APP but the filter endpoint is
+    group-scoped, so find_subscription_in_app must search EVERY group — a product
+    in group G2 is found even when the plan resolves group G1."""
+    def handler(request):
+        url = str(request.url)
+        if url.endswith("/apps/APP/subscriptionGroups"):
+            return httpx.Response(200, json={"data": [{"id": "G1"}, {"id": "G2"}]})
+        if "subscriptionGroups/G1/subscriptions" in url:
+            return httpx.Response(200, json={"data": []})
+        if "subscriptionGroups/G2/subscriptions" in url:
+            return httpx.Response(200, json={"data": [{"id": "SUB9"}]})
+        return httpx.Response(404, json={"errors": [{"detail": "no"}]})
+
+    cfg = JWTConfig.from_p8_file("K", "iss", THROWAWAY)
+    client = AscClient(TokenProvider(cfg), base_url="https://mock",
+                       transport=httpx.MockTransport(handler))
+    got = asyncio.run(client.find_subscription_in_app("APP", "com.app.pro.monthly"))
+    asyncio.run(client.aclose())
+    assert got == "SUB9"
+
+
+def test_find_version_by_string_matches_any_state():
+    """find_version_by_string returns the version with the exact string in ANY
+    state (so the caller can skip a frozen version), or None when absent."""
+    versions = {"data": [
+        {"id": "v-live", "attributes": {"versionString": "1.0.0", "appStoreState": "READY_FOR_SALE"}},
+        {"id": "v-draft", "attributes": {"versionString": "1.1.0", "appStoreState": "PREPARE_FOR_SUBMISSION"}},
+    ]}
+
+    def handler(request):
+        return httpx.Response(200, json=versions)
+
+    cfg = JWTConfig.from_p8_file("K", "iss", THROWAWAY)
+    client = AscClient(TokenProvider(cfg), base_url="https://mock",
+                       transport=httpx.MockTransport(handler))
+    found = asyncio.run(client.find_version_by_string("APP", "IOS", "1.0.0"))
+    missing = asyncio.run(client.find_version_by_string("APP", "IOS", "9.9.9"))
+    asyncio.run(client.aclose())
+    assert found == ("v-live", {"versionString": "1.0.0", "appStoreState": "READY_FOR_SALE"})
+    assert missing is None
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

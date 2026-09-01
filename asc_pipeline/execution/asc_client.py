@@ -121,10 +121,21 @@ def review_details_blockers(attrs: dict) -> list[str]:
     return problems
 
 
-class AscApiError(RetriableError):
+class AscApiError(RuntimeError):
+    """An Apple ASC API error. `retriable` is the whole point of the class split:
+    a 429 or 5xx is transient (Apple asked us to slow down / had a blip) and
+    re-running the phase can succeed; a 4xx is deterministic — the SAME request
+    will get the SAME answer, so retrying it just burns the phase's attempt budget
+    and ends in a confusing FAILED. The phase runner honours this flag: retriable
+    errors are re-attempted, non-retriable ones halt cleanly on the first hit with
+    Apple's real message. A conflict (409) is the common non-retriable case;
+    handlers that can converge it catch AscApiError and re-check before it ever
+    reaches the runner."""
+
     def __init__(self, status: int, body: str):
         super().__init__(f"ASC API {status}: {_error_details(body)}")
         self.status = status
+        self.retriable = status == 429 or status in SERVER_ERROR_STATUSES
 
 
 class AscClient:
@@ -186,7 +197,10 @@ class AscClient:
                 await self._sleep(self._server_error_delay)
                 continue
             if r.status_code >= 400:
-                raise AscApiError(r.status_code, r.text)  # 4xx: our bug, retrying won't help
+                # 4xx: deterministic. AscApiError carries retriable=False, so the
+                # phase runner halts cleanly on the first hit instead of retrying a
+                # request that will get the identical answer.
+                raise AscApiError(r.status_code, r.text)
             return r.json() if r.content else {}
         raise last  # type: ignore[misc]  # unreachable with max_retries >= 1
 
@@ -448,6 +462,22 @@ class AscClient:
         )
         for it in data.get("data", []):
             if it.get("attributes", {}).get("appStoreState") in EDITABLE_STATES:
+                return it["id"], it.get("attributes", {})
+        return None
+
+    async def find_version_by_string(self, app_id: str, platform: str,
+                                     version_string: str) -> tuple[str, dict] | None:
+        """(id, attributes) of the version with this exact versionString on the
+        platform, in ANY state — or None if it does not exist. `editable_version_id`
+        filters by state and so cannot tell 'no such version' from 'exists but
+        frozen' (submitted / in review / live); this closes that gap, letting the
+        caller skip an already-published version instead of trying to re-create it."""
+        data = await self._request(
+            "GET", f"/v1/apps/{app_id}/appStoreVersions",
+            params={"filter[platform]": platform},
+        )
+        for it in data.get("data", []):
+            if it.get("attributes", {}).get("versionString") == version_string:
                 return it["id"], it.get("attributes", {})
         return None
 

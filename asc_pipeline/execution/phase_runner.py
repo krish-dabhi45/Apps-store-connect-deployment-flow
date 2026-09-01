@@ -47,7 +47,18 @@ async def run(
             job.status, job.last_error = Status.HALTED, f"human:{e}"
             store.save(job)
             return job
-        except Exception as e:  # includes RetriableError
+        except Exception as e:
+            # A deterministic error (a 4xx that carries retriable=False, e.g. a
+            # conflict a handler did not converge) will get the identical answer on
+            # every re-attempt, so retrying it only burns the budget to FAILED and
+            # hides Apple's message. Halt cleanly on the FIRST hit — no attempt
+            # count — so a resume re-enters once the operator fixes the cause.
+            # RetriableError, network blips, and any exception WITHOUT the flag keep
+            # the conservative retry-then-FAIL behaviour (default retriable=True).
+            if not getattr(e, "retriable", True):
+                job.status, job.last_error = Status.HALTED, f"{type(e).__name__}:{e}"
+                store.save(job)
+                return job
             job.attempt_count += 1
             job.last_error = f"{type(e).__name__}:{e}"
             job.status = Status.FAILED if job.attempt_count >= max_attempts_per_phase else Status.HALTED

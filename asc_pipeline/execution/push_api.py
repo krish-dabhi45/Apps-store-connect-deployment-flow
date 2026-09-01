@@ -12,58 +12,22 @@ import logging
 from decimal import Decimal
 
 from ..halt import HaltForHuman, RetriableError
-from .asc_client import AscApiError, AscClient
+from .asc_client import AscClient
 from .jobs import Job
 
 log = logging.getLogger(__name__)
 
 
-def _product_taken_halt(product_id: str, cause: Exception) -> HaltForHuman:
-    return HaltForHuman(
-        f"product ID {product_id!r} is already registered in your App Store "
-        f"Connect account but not in THIS app, so it cannot be created or reused "
-        f"here. Apple reserves product IDs permanently and account-wide — a "
-        f"deleted product keeps its ID, and an ID used by another app is never "
-        f"available elsewhere. Resuming reuses this same id and will hit the "
-        f"identical error. Fix: set a new, never-used product_id in the input and "
-        f"run a fresh deploy from the form (not resume).")
-
-
-async def _find_or_create(*, product_id: str, find, create):
-    """Idempotent get-or-create for a product (IAP or subscription), robust to
-    every 'already used' scenario, not one error string:
-
-      - exists in THIS app (any group)  -> `find` returns it, reuse it.
-      - not there yet                    -> `create` makes it.
-      - a concurrent run just made it    -> create 409s, the re-`find` locates it.
-      - taken in ANOTHER app / by a
-        deleted product                  -> create 409s AND re-`find` still misses
-                                            (Apple won't let this app have it) ->
-                                            HaltForHuman with the one real fix.
-
-    Any create error that is NOT a 409 conflict is a different failure and is left
-    to propagate as the retriable AscApiError it is. Detection keys on the 409
-    status of a create (a create returning Conflict == the id is taken), so it
-    does not depend on Apple's exact wording."""
-    found = await find()
-    if found:
-        log.info("product %s: skipped create (already exists as %s)", product_id, found)
-        return found
-    try:
-        created = await create()
-        log.info("product %s: created (%s)", product_id, created)
-        return created
-    except AscApiError as e:
-        if e.status != 409:
-            raise
-        found = await find()          # race, or confirm the collision
-        if found:
-            log.info("product %s: created concurrently elsewhere — reusing %s",
-                     product_id, found)
-            return found
-        raise _product_taken_halt(product_id, e) from e
-
-
+# Conflict handling is NOT done here per-site. Every ASC write goes through
+# AscClient._request, where a 4xx (incl. 409 Conflict) raises an AscApiError with
+# retriable=False, so the phase runner halts the deploy cleanly on the first hit
+# with Apple's own message — no retry-budget burn, resumable once the operator
+# fixes the cause. Idempotency comes from reading live state first (client.reconcile
+# skips unchanged fields; the find-then-create pairs below skip existing resources),
+# and concurrent runs on one job are refused by the dashboard, so a create only
+# fires for a genuinely-absent resource. A create that still 409s is therefore a
+# real, deterministic conflict (id taken account-wide, version locked, ...) that
+# only a human can resolve — exactly what the clean halt surfaces.
 async def push_api_handler(job: Job, client: AscClient) -> None:
     plan = job.payload["plan"]
     # ensure_app_stage resolves/creates the app before deploy and seeds app_id into
@@ -126,13 +90,34 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
     async def version_branch() -> str:
         # Reconcile versionString too, so a reused editable version is aligned to
         # the plan rather than silently keeping a different number.
-        version_id, version_current = await client.editable_version_id(app_id, plan["platform"]) \
-            or await client.create_version(app_id, plan["platform"], plan["version"]["versionString"])
+        vs = plan["version"]["versionString"]
+        platform = plan["platform"]
+        editable = await client.editable_version_id(app_id, platform)
+        if editable is None:
+            # No editable version. Either the version genuinely does not exist yet
+            # (create it), or it exists but is FROZEN — submitted / in review /
+            # released — in which case its metadata is already published and Apple
+            # forbids every write to it. Distinguish the two so a frozen version is
+            # a graceful no-op, NOT a create that 409s "version number previously
+            # used". Trying to push a frozen version can never succeed; recognising
+            # it as already-deployed is the only correct outcome.
+            frozen = await client.find_version_by_string(app_id, platform, vs)
+            if frozen is not None:
+                state = (frozen[1] or {}).get("appStoreState")
+                log.warning("version %s is in state %s — already submitted/live, its "
+                            "metadata is frozen and was NOT changed. To edit it, "
+                            "reject the submission in App Store Connect or ship a new "
+                            "app.version_string.", vs, state)
+                return frozen[0]     # linkage id for the review-submission phase
+            editable = await client.create_version(app_id, platform, vs)
+        version_id, version_current = editable
+
+        # Editable path: reconcile the version + its localizations + review details.
         # releaseType (Agent-3 output) is a version attribute. earliestReleaseDate
         # for SCHEDULED is deferred — Apple wants a date-time and normalizes the
         # timezone, which the read-back reconcile can't safely compare yet.
         await client.reconcile("appStoreVersions", version_id, {
-            "versionString": plan["version"]["versionString"],
+            "versionString": vs,
             "copyright": plan["version"]["copyright"],
             "releaseType": plan.get("release_type", "MANUAL"),
         }, current=version_current)
@@ -211,11 +196,10 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
         locale = next(iter(plan.get("version_localizations") or {}), "en-US")
 
         async def one_iap(p: dict) -> None:
-            iap_id = await _find_or_create(
-                product_id=p["product_id"],
-                find=lambda: client.find_in_app_purchase(app_id, p["product_id"]),
-                create=lambda: client.create_in_app_purchase(
-                    app_id, p["name"], p["product_id"], p["type"]))
+            # find is app-scoped; a create that 409s (id taken in another app or by
+            # a deleted product) is a non-retriable conflict -> clean halt.
+            iap_id = await client.find_in_app_purchase(app_id, p["product_id"]) \
+                or await client.create_in_app_purchase(app_id, p["name"], p["product_id"], p["type"])
             if await client.iap_has_price(iap_id):
                 log.info("product %s: price skipped (already set)", p["product_id"])
             else:
@@ -235,11 +219,11 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
                 prods.get("subscription_group_name") or prods["subscription_group"])
 
             async def one_sub(p: dict) -> None:
-                sub_id = await _find_or_create(
-                    product_id=p["product_id"],
-                    find=lambda: client.find_subscription_in_app(app_id, p["product_id"]),
-                    create=lambda: client.create_subscription(
-                        group_id, p["name"], p["product_id"], p["period"]))
+                # find_subscription_in_app searches EVERY group of the app (a
+                # subscription's productId is unique per app, not per group), so an
+                # existing product is reused instead of re-created-then-409'd.
+                sub_id = await client.find_subscription_in_app(app_id, p["product_id"]) \
+                    or await client.create_subscription(group_id, p["name"], p["product_id"], p["period"])
                 # Availability (enables the UPFRONT plan) must exist before pricing.
                 if not await client.subscription_has_availability(sub_id):
                     await client.create_subscription_availability(sub_id, all_terr)

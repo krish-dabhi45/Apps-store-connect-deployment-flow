@@ -6,7 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from asc_pipeline.execution.jobs import JobStore, Phase, Status
+from asc_pipeline.execution.asc_client import AscApiError
+from asc_pipeline.execution.jobs import Job, JobStore, Phase, Status
 from asc_pipeline.execution.phase_runner import run
 from asc_pipeline.execution.push_api import push_api_handler
 from asc_pipeline.halt import HaltForHuman, RetriableError
@@ -88,6 +89,83 @@ def test_attempts_exhaust_to_failed():
         job = asyncio.run(run("j4", store, handlers))
     assert job.status is Status.FAILED
     assert job.attempt_count == 3
+
+
+def test_non_retriable_4xx_halts_on_first_hit_no_retry_burn():
+    """ROOT taxonomy fix: a deterministic 4xx (retriable=False) must HALT on the
+    FIRST attempt — never burn the 3-attempt budget on a request that returns the
+    identical answer every time. This is the class fix that makes every conflict /
+    client error across ALL write sites safe, not one scenario."""
+    from asc_pipeline.execution.asc_client import AscApiError
+
+    store = JobStore()
+    store.create("j4xx", {})
+    calls = {"n": 0}
+
+    async def ok(job):
+        pass
+
+    async def conflict(job):
+        calls["n"] += 1
+        raise AscApiError(409, '{"errors":[{"detail":"already exists"}]}')
+
+    handlers = {Phase.VALIDATE: ok, Phase.PUSH_API: conflict, Phase.PUSH_SESSION: ok}
+    # Even re-invoking the runner (as a resume loop would) must not accumulate
+    # attempts on a 4xx — it stays HALTED at attempt 0, never FAILED.
+    for _ in range(5):
+        job = asyncio.run(run("j4xx", store, handlers))
+    assert job.status is Status.HALTED and job.phase is Phase.PUSH_API
+    assert job.attempt_count == 0            # NOT burned to FAILED
+    assert "already exists" in job.last_error
+
+
+def test_retriable_5xx_still_retries_to_failed():
+    """The other half: a transient 5xx (retriable=True) keeps the retry-then-FAIL
+    behaviour, so a genuine Apple outage is not turned into a one-shot halt."""
+    from asc_pipeline.execution.asc_client import AscApiError
+
+    store = JobStore()
+    store.create("j5xx", {})
+
+    async def ok(job):
+        pass
+
+    async def server_error(job):
+        raise AscApiError(503, "service unavailable")
+
+    handlers = {Phase.VALIDATE: ok, Phase.PUSH_API: server_error, Phase.PUSH_SESSION: ok}
+    for _ in range(3):
+        job = asyncio.run(run("j5xx", store, handlers))
+    assert job.status is Status.FAILED and job.attempt_count == 3
+
+
+def test_unknown_exception_without_flag_still_retries():
+    """An exception with no `retriable` attribute (a network blip, a stray bug)
+    keeps the conservative default: retried, not halted — so the 4xx change did
+    not accidentally make every error a one-shot halt."""
+    store = JobStore()
+    store.create("junk", {})
+
+    async def ok(job):
+        pass
+
+    async def blip(job):
+        raise ConnectionError("read timeout")
+
+    handlers = {Phase.VALIDATE: ok, Phase.PUSH_API: blip, Phase.PUSH_SESSION: ok}
+    job = asyncio.run(run("junk", store, handlers))
+    assert job.status is Status.HALTED and job.attempt_count == 1   # counted, will retry
+
+
+def test_ascapierror_retriable_flag_by_status():
+    from asc_pipeline.execution.asc_client import AscApiError
+    assert AscApiError(429, "").retriable is True
+    assert AscApiError(503, "").retriable is True
+    assert AscApiError(500, "").retriable is True
+    assert AscApiError(409, "").retriable is False
+    assert AscApiError(403, "").retriable is False
+    assert AscApiError(400, "").retriable is False
+    assert AscApiError(404, "").retriable is False
 
 
 def test_human_halt_not_counted():
@@ -297,6 +375,167 @@ def test_push_skips_undeletable_tracking_record():
 
     assert calls["created"] == [("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU")]
     assert calls["published"] is True
+
+
+def test_privacy_push_converges_when_iris_omits_relationship_linkage():
+    """The live arruler/caloriestracker halt: Iris returned records WITHOUT
+    relationship linkage, so every existing triple parsed (None, None, None) and
+    the diff saw nothing as present -> it deleted what it could and re-created the
+    rest. One delete was refused (tracking, 409) and one re-create answered 409
+    'already exists'. Both are the desired end state, so the push must ride
+    through and PUBLISH rather than halt."""
+    from asc_pipeline.execution import push_session
+    from asc_pipeline.execution.iris_client import IrisApiError
+
+    kept = ("DEVICE_ID", "ANALYTICS", "DATA_USED_TO_TRACK_YOU")
+    target = [kept, ("DEVICE_ID", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU"),
+              ("ADVERTISING_DATA", "ANALYTICS", "DATA_LINKED_TO_YOU")]
+    calls = {"deleted": [], "created": [], "published": None}
+
+    def err(status, detail):
+        return IrisApiError(status, '{"errors": [{"detail": "%s"}]}' % detail)
+
+    class FakeIris:
+        def __init__(self, cookie):
+            pass
+
+        async def list_data_usages(self, app_id):
+            return [("u1", (None, None, None)), ("u2", (None, None, None)),
+                    ("u3", (None, None, None))]           # linkage missing on all
+
+        async def delete_data_usage(self, usage_id):
+            if usage_id == "u3":
+                raise err(409, "Your app indicates that you track users.")
+            calls["deleted"].append(usage_id)
+
+        async def create_data_usage(self, app_id, c, p, prot):
+            if (c, p, prot) == kept:
+                raise err(409, "A data usage with category DEVICE_ID, purpose "
+                               "ANALYTICS and data protection DATA_USED_TO_TRACK_YOU "
+                               "already exists.")
+            calls["created"].append((c, p, prot))
+
+        async def data_usage_publish_state(self, app_id):
+            return ("ps-1", False)
+
+        async def set_data_usage_published(self, state_id, published=True):
+            calls["published"] = published
+
+        async def aclose(self):
+            pass
+
+    real_iris = push_session.IrisClient
+    push_session.IrisClient = FakeIris
+    try:
+        asyncio.run(push_session._push_usages("COOKIE", "APP123", target))
+    finally:
+        push_session.IrisClient = real_iris
+
+    assert calls["deleted"] == ["u1", "u2"]                # what Apple allowed
+    assert set(calls["created"]) == set(target) - {kept}   # kept conflicted -> present
+    assert calls["published"] is True                      # and it PUBLISHED
+
+
+# ---------------------------------------------------------------------------
+# push_api_handler branch behaviour (version state + product conflicts).
+# A fake AscClient: every unlisted method is an async no-op; the ones that drive
+# the branch under test are scripted per test.
+# ---------------------------------------------------------------------------
+class _FakeAsc:
+    def __init__(self, **scripted):
+        self.__dict__.update(scripted)
+        self.created_version = False
+        self.reconciled = []
+
+    def __getattr__(self, name):
+        async def noop(*a, **kw):
+            return None
+        return noop
+
+    async def find_app_id(self, bundle_id):
+        return "APP"
+
+    async def primary_app_info_id(self, app_id):
+        return "info-1"
+
+    async def app_info_localizations(self, info_id):
+        return {}
+
+    async def version_localizations(self, version_id):
+        return {}
+
+    async def create_version_localization(self, version_id, loc, attrs):
+        return ("vl-1", {})
+
+    async def upsert_review_details(self, *a, **kw):
+        return True
+
+    async def reconcile(self, rtype, rid, *a, **kw):
+        self.reconciled.append(rtype)
+        return "skipped"
+
+    async def editable_version_id(self, app_id, platform):
+        return self.__dict__.get("editable")
+
+    async def find_version_by_string(self, app_id, platform, vs):
+        return self.__dict__.get("by_string")
+
+    async def create_version(self, app_id, platform, vs):
+        self.created_version = True
+        return ("v-new", {"versionString": vs})
+
+
+_VER_PLAN = {"bundle_id": "com.acme.app", "platform": "IOS",
+             "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
+             "app_info_localizations": {}, "version_localizations": {"en-US": {"description": "d"}},
+             "version": {"versionString": "1.0.0", "copyright": "2026 Acme"}}
+
+
+def _run_push(client, plan=_VER_PLAN):
+    job = Job("j", Phase.VALIDATE, Status.PENDING, 0, None, {"plan": dict(plan), "app_id": "APP"}, 0.0)
+    asyncio.run(push_api_handler(job, client))
+    return client
+
+
+def test_version_editable_is_reconciled_not_created():
+    c = _run_push(_FakeAsc(editable=("v-edit", {"versionString": "1.0.0"})))
+    assert c.created_version is False and "appStoreVersions" in c.reconciled
+
+
+def test_version_absent_is_created():
+    c = _run_push(_FakeAsc(editable=None, by_string=None))
+    assert c.created_version is True and "appStoreVersions" in c.reconciled
+
+
+def test_version_frozen_is_skipped_not_created():
+    """The live caloriestracker case: 1.0.0 exists in WAITING_FOR_REVIEW. The
+    deploy must NOT create it (that 409s) and must NOT PATCH its frozen metadata —
+    it is a graceful no-op that lets the deploy complete."""
+    c = _run_push(_FakeAsc(editable=None,
+                           by_string=("v-locked", {"appStoreState": "WAITING_FOR_REVIEW"})))
+    assert c.created_version is False and "appStoreVersions" not in c.reconciled
+
+
+def test_product_create_409_is_non_retriable_so_runner_halts_clean():
+    """A product create that 409s (id taken in another app) surfaces as a
+    NON-retriable AscApiError, so the phase runner halts on the first hit instead
+    of retrying a request that returns the identical answer."""
+    class Taken(_FakeAsc):
+        async def find_in_app_purchase(self, app_id, pid):
+            return None
+        async def create_in_app_purchase(self, *a):
+            raise AscApiError(409, '{"errors":[{"detail":"This product ID has already been used"}]}')
+
+    plan = {**_VER_PLAN, "editable": ("v-1", {}),
+            "products": {"base_territory": "USA", "in_app_purchases": [
+                {"name": "Coins", "product_id": "com.other.coins",
+                 "type": "CONSUMABLE", "price": "0.99"}]}}
+    client = Taken(editable=("v-1", {"versionString": "1.0.0"}))
+    try:
+        _run_push(client, plan)
+        assert False, "expected AscApiError"
+    except AscApiError as e:
+        assert e.status == 409 and e.retriable is False
 
 
 def test_every_shipped_example_runs_the_privacy_phase():

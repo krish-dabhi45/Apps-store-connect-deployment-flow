@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.jobs import JobStore, Phase, Status
-from asc_pipeline.orchestrator import _deploy_job_id, deploy_stage
+from asc_pipeline.orchestrator import _deploy_job_id, deploy_stage, resume_deploy
 from asc_pipeline.halt import RetriableError
 
 PLAN = {"version": {"versionString": "1.0.0"}, "platform": "IOS", "skip_session": True}
@@ -133,6 +133,48 @@ def test_resume_preserves_recorded_version_id():
 
     job2 = _run(store, _plan(marker="v2"), [], app_id=None)
     assert job2.payload.get("version_id") == "ver-42"
+
+
+# ---- resume_deploy continues AT the halted phase (does NOT rewind) ---------
+# This is the difference between the dashboard's "Resume Job" (resume_deploy) and
+# a fresh `run` (deploy_stage, which rewinds to re-apply input changes).
+
+def test_resume_deploy_continues_from_halted_phase():
+    store = JobStore()
+    jid = _deploy_job_id(BUNDLE, _plan())
+    store.create(jid, {"plan": _plan(), "bundle_id": BUNDLE, "app_id": "app-1"})
+    j = store.get(jid)
+    j.phase, j.status = Phase.PUSH_SESSION, Status.HALTED   # halted at the last phase
+    store.save(j)
+
+    ran = []
+
+    async def ok(job):
+        ran.append(job.phase.value)
+
+    handlers = {p: ok for p in (Phase.VALIDATE, Phase.PUSH_API, Phase.PUSH_SESSION)}
+    job = asyncio.run(resume_deploy(jid, store, handlers, 3))
+    assert ran == ["PUSH_SESSION"]                         # earlier phases NOT repeated
+    assert job.status is Status.DONE and job.phase is Phase.DONE
+
+
+def test_resume_deploy_unsticks_a_failed_job_at_its_phase():
+    store = JobStore()
+    jid = _deploy_job_id(BUNDLE, _plan())
+    store.create(jid, {"plan": _plan(), "bundle_id": BUNDLE})
+    j = store.get(jid)
+    j.phase, j.status, j.attempt_count = Phase.PUSH_API, Status.FAILED, 3
+    store.save(j)
+
+    ran = []
+
+    async def ok(job):
+        ran.append(job.phase.value)
+
+    handlers = {p: ok for p in (Phase.VALIDATE, Phase.PUSH_API, Phase.PUSH_SESSION)}
+    job = asyncio.run(resume_deploy(jid, store, handlers, 3))
+    assert ran == ["PUSH_API", "PUSH_SESSION"]             # re-entered at PUSH_API
+    assert job.status is Status.DONE
 
 
 if __name__ == "__main__":
