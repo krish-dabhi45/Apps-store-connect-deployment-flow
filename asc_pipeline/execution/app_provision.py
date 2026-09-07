@@ -14,10 +14,14 @@ cleanly — the find guard returns the id and creation is skipped.
 from __future__ import annotations
 
 import asyncio
+import logging
+from typing import Awaitable
 
 from ..halt import PipelineHalt
 from .asc_client import AscClient
 from .iris_client import IrisApiError, IrisClient
+
+log = logging.getLogger(__name__)
 
 # App platforms (IOS/MAC_OS/TV_OS/VISION_OS) map onto the narrower BundleIdPlatform
 # enum (IOS/MAC_OS/UNIVERSAL, spec-verified) used when registering the identifier.
@@ -48,6 +52,7 @@ async def ensure_app(
     *,
     bundle_id: str,
     name: str,
+    name_from_agent1: Awaitable[str | None] | None = None,
     sku: str,
     primary_locale: str,
     platform: str,
@@ -63,6 +68,8 @@ async def ensure_app(
     """
     app_id = await asc.find_app_id(bundle_id)
     if app_id:
+        # The app already exists: its name is updated from Agent-1's researched
+        # name during PUSH_API (push_api.app_info_branch), so nothing waits here.
         return app_id
 
     if iris is None:
@@ -74,10 +81,25 @@ async def ensure_app(
             f"(no App Store Connect session provided). Re-run and paste the Cookie "
             f"header when prompted, or set APPLE_SESSION_STATE_PATH in .env to a "
             f"saved session. An app that already exists is reused with no session."])
+    # A create needs a name NOW, and Apple keeps whatever it is given until
+    # something changes it. `input.app.name` used to be that name, which is why a
+    # freshly created record read back as the input's working title: Agent-1's
+    # researched name only reached Apple later, at PUSH_API, and a run that
+    # halted before then left the working title on the store record. So the
+    # create waits for Agent-1 — and ONLY the create; an existing app never waits.
+    if name_from_agent1 is not None:
+        researched = await name_from_agent1
+        if researched:
+            log.info("app create: using Agent-1's researched name %r (input.app.name "
+                     "%r was the placeholder)", researched, name)
+            name = researched
+        else:
+            log.warning("app create: Agent-1 produced no name, falling back to "
+                        "input.app.name %r", name)
     if not name:
         raise PipelineHalt("provision", [
             f"app.name is required to create a new app record for {bundle_id!r} "
-            f"(the generated store name is reconciled later during deploy)"])
+            f"(Agent-1's researched name is used when it is available)"])
 
     # The bundle id must be registered before Iris will attach an app to it.
     # Idempotent: register only when the identifier is not already present.

@@ -1,4 +1,4 @@
-"""Agent-3 Field Normalizer output validation.
+"""Field Normalizer output validation.
 
 releaseType enum verified against ASC OpenAPI (AppStoreVersion.releaseType =
 MANUAL / AFTER_APPROVAL / SCHEDULED). Territories are ISO 3166-1 alpha-3 uppercase

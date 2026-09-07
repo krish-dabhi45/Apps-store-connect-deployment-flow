@@ -1,5 +1,5 @@
 """The architecture diagram's Output Validator: runs on the already-assembled
-plan (Passthrough + CI version + Agent-1/2/3 outputs, joined in
+plan (Passthrough + CI version + agent outputs, joined in
 execution/plan.py::to_deploy_plan), immediately before the Execution Layer
 (push_api.py/push_session.py).
 
@@ -14,8 +14,8 @@ deliberately NOT implemented (not silently skipped — see below):
     generation/yaml_io; asserted here.
   - keyword-name redundancy       -> check_keyword_name_redundancy
   - enum values vs Apple's catalog -> already enforced earlier, inside each
-    agent's own repair loop (age_rating.validate_age_rating for Agent-1,
-    privacy_catalog.validate_data_usages for Agent-2, re-checked again in
+    agent's own repair loop (age_rating.validate_age_rating for Agent-2,
+    privacy_catalog.validate_data_usages for Agent-3, re-checked again in
     push_session_handler right before the Iris push); not duplicated here
     because the plan dict no longer carries the raw enum-bearing shape.
   - Bundle ID + Version + Build string match vs a real Xcode project ->
@@ -61,8 +61,8 @@ async def validate_handler(job: Job) -> None:
         findings += semantic.check_keyword_name_redundancy(f"{loc}.keywords", name, a.get("keywords", ""))
     # reviewNotes shares the 4000-char cap and reaches Apple through
     # appStoreReviewDetails.notes. It was the one manufactured string with no gate
-    # here — Agent-1 checks it, but a plan assembled by the console importer never
-    # passes through Agent-1.
+    # here — Agent-2 checks it, but a plan assembled by the console importer never
+    # passes through Agent-2.
     notes = (plan.get("review_details") or {}).get("notes", "")
     findings += semantic.check_char_limit("review_details.notes", notes,
                                           limits.DESCRIPTION_MAX_CHARS)
@@ -99,8 +99,8 @@ def _log_wasted_budget(plan: dict) -> None:
                                               limits.SUBTITLE_MIN_CHARS, limits.SUBTITLE_MAX_CHARS)
                   # Apple indexes name + subtitle + keywords as one bag of words and
                   # builds query combinations across them, so a word in two of them
-                  # is a ranking slot bought twice. Not fatal: the ASO writer
-                  # deliberately keeps a duplicated keyword over an empty field.
+                  # is a ranking slot bought twice. Not fatal: Agent-1's own
+                  # validator already rejects this, so a hit here is a late warning.
                   + semantic.check_field_overlap(
                       {"name": info.get("name", ""), "subtitle": info.get("subtitle", ""),
                        "keywords": a.get("keywords", ""),

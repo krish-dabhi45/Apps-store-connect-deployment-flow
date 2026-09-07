@@ -1,9 +1,8 @@
 """The four guarantees added to the manufacture contract:
 
   1. Model typography (em-dash first) never reaches a validator, let alone Apple.
-  2. No word appears in two of name / subtitle / keywords / promotionalText.
-  3. Apple's caps are never skipped, including on values COMPOSED after the
-     repair loop already ran.
+  2. No word appears in two of Agent-1's name / subtitle / keywords.
+  3. Apple's caps are never skipped on any shipped field.
   4. Apple's budgets are not left half spent — an unused character ranks for
      nothing.
 
@@ -61,10 +60,11 @@ DIRTY_DESC = (
 CLEAN_DESC = semantic.scrub(DIRTY_DESC, multiline=True)
 
 CLEAN_CONTENT = {
-    "name": "Acme Scan",
-    "subtitle": "Paperwork into searchable PDF",
+    "name": "Scanner: Document to PDF",
+    "subtitle": "Turn paperwork into files",
+    "keywords": ("receipt,invoice,contract,passport,archive,ocr,fax,signature,"
+                 "notebook,expense,folder"),
     "description": DIRTY_DESC,
-    "keywords": "receipt,invoice,contract,passport,archive",
     "promotionalText": "Point the camera at a page and get a file you can actually "
                        "text to someone — no login, no upload, no waiting on a "
                        "server that is having a bad day.",
@@ -74,6 +74,7 @@ CLEAN_CONTENT = {
 
 
 def _client(payload: dict):
+    """One agent, one answer — the privacy agent's own fixture is separate."""
     class C:
         async def generate(self, system, user, repair_feedback=None, temperature=None):
             return json.dumps(payload)
@@ -143,15 +144,14 @@ def test_the_pre_push_gate_blocks_noise_that_bypassed_manufacture():
 
 # ---- 2. no word shared across the four fields ------------------------------
 
-def test_a_word_in_two_fields_is_a_repair_finding():
-    """Prose is the model's to fix — a machine cannot drop a word from a sentence
-    without mangling it, so this is the one overlap that costs a round trip."""
+def test_a_word_in_two_ranked_fields_is_a_repair_finding():
+    """Apple indexes name + subtitle + keywords as one bag, and a machine cannot
+    drop a word from a sentence without mangling it — so a name/subtitle overlap
+    is the one that costs a round trip. Keyword collisions are dropped instead:
+    test_the_byte_trim_runs_after_the_drop_not_before_it covers those."""
     _d, findings = _validate_content(
-        _clean_content(promotionalText="Every invoice you scan lands as a file you "
-                                       "can actually send, with no login and no "
-                                       "upload to anything at all."), CONCEPT)
-    assert any(f.code == "field_overlap" and f.field == "content.promotionalText"
-               for f in findings), findings
+        _clean_content(subtitle="Turn document piles to files"), CONCEPT)
+    assert any(f.code == "field_overlap" for f in findings), findings
 
 
 def test_word_forms_count_as_the_same_word():
@@ -169,74 +169,61 @@ def test_stopwords_are_not_an_overlap():
          "promotionalText": "Get the file you need, and get on with the day."}) == []
 
 
-def test_a_keyword_repeating_the_registered_name_is_dropped_not_regenerated():
-    """The aggregator ships concept.app_name, which Agent-1 never wrote. A
-    collision with it is mechanically decidable, so it costs no LLM round trip."""
-    data, findings = _validate_content(
-        _clean_content(keywords="scan,receipt,invoice,contract"), CONCEPT)
-    assert "scan" not in data["keywords"].split(",")        # "Acme Scan" already ranks for it
-    assert not any(f.field == "content.keywords" for f in findings)
+def test_a_short_keywordless_name_regenerates():
+    """A 9-char coined stub ('RollSense') forfeits the heaviest ranking field
+    there is, so the agent is sent back for it; a real keyword-carrying name
+    passes."""
+    _d, findings = _validate_content(_clean_content(name="RollSense"), CONCEPT)
+    assert any(f.field == "content.name" for f in findings)
+    _d, clean = _validate_content(_clean_content(), CONCEPT)
+    assert not any(f.field == "content.name" for f in clean), clean
 
 
-# ---- 3. caps are never skipped ---------------------------------------------
-
-def test_the_composed_listing_is_re_checked_not_just_the_model_output():
-    """compose_name + dedupe + byte-fit + top-up each guard their own cap, but
-    nothing had ever checked their combination — the repair loop only inspected
-    raw model output."""
-    from asc_pipeline.generation.aso_writer import _fits
-    assert _fits("Acme Scan", "Paperwork into searchable PDF", "receipt,invoice") == []
-    assert _fits("A" * 31, "ok", "receipt")                       # name over cap
-    assert _fits("Acme", "s" * 31, "receipt")                     # subtitle over cap
-    assert _fits("Acme", "ok", ",".join(["café"] * 30))      # keywords over 100 BYTES
+def test_agent1_keywords_are_deduplicated_and_byte_fitted_without_a_repair_round():
+    """Both are mechanically decidable, so neither costs an LLM round trip."""
+    from asc_pipeline.generation.content_generator import (_normalize_keywords,
+                                                           fit_keywords_to_byte_limit)
+    assert _normalize_keywords("Receipt, invoice ,receipt,INVOICE") == "receipt,invoice"
+    long = ",".join(f"term{i}" for i in range(20))
+    fitted = fit_keywords_to_byte_limit(long, limits.KEYWORDS_MAX_BYTES)
+    assert len(fitted.encode("utf-8")) <= limits.KEYWORDS_MAX_BYTES
+    assert long.startswith(fitted)
 
 
-def test_the_appended_disclosure_can_never_push_description_over_the_cap():
-    """description is the one field whose shipped value is assembled AFTER its
-    own check, so the reserve arithmetic is measured rather than trusted."""
-    concept = {**CONCEPT, "has_purchases": True,
-               "monetization": Monetization(subscription_plans=["Weekly"],
-                                            terms_url="https://x/t",
-                                            privacy_url="https://x/p")}
-    data, findings = _validate_content(
-        _clean_content(description="w" * (limits.DESCRIPTION_MAX_CHARS - 40)), concept)
-    assert any(f.field == "content.description" for f in findings)
-    assert len(data["description"]) <= limits.DESCRIPTION_MAX_CHARS or findings
+def test_the_byte_trim_runs_after_the_drop_not_before_it():
+    """Trimming first throws away terms the drop was about to make room for: a
+    16-term answer would lose its tail to the 100-byte cap, then lose three more
+    to the name, and ship 74 of 100 bytes — a repair round for a field that had
+    enough terms all along."""
+    data, findings = _validate_content(_clean_content(
+        keywords=("document,pdf,paperwork,receipt,invoice,contract,passport,archive,ocr,"
+                  "fax,signature,notebook,expense,folder,ledger,binder")), CONCEPT)
+    kw = data["keywords"].split(",")
+    assert not ({"document", "pdf", "paperwork"} & set(kw))   # dropped: already ranked
+    assert "ledger" in kw                                     # kept: the freed budget
+    assert len(data["keywords"].encode("utf-8")) <= limits.KEYWORDS_MAX_BYTES
+    assert not [f for f in findings if f.field == "content.keywords"], findings
 
 
-def test_every_shipped_field_is_inside_its_cap():
-    listing = _ship(CLEAN_CONTENT)
-    assert len(listing["name"]) <= limits.NAME_MAX_CHARS
-    assert len(listing["subtitle"]) <= limits.SUBTITLE_MAX_CHARS
-    assert len(listing["description"]) <= limits.DESCRIPTION_MAX_CHARS
-    assert len(listing["promotionalText"]) <= limits.PROMOTIONAL_TEXT_MAX_CHARS
-    assert len(listing["keywords"].encode("utf-8")) <= limits.KEYWORDS_MAX_BYTES
-
-
-# ---- 4. budgets are not left half spent ------------------------------------
-
-def test_a_half_spent_field_is_a_finding():
-    _d, findings = _validate_content(_clean_content(subtitle="Scans"), CONCEPT)
-    assert any(f.code == "budget_underused" and f.field == "content.subtitle"
-               for f in findings)
-
-
-def test_a_field_WE_trimmed_is_never_blamed_for_being_short():
-    """The trim cuts an over-long subtitle at a word boundary, which can land it
-    under the floor. Failing the model for our own cut is an unbreakable loop."""
-    long_subtitle = "Turn any paperwork whatsoever into a searchable document"
-    data, findings = _validate_content(_clean_content(subtitle=long_subtitle), CONCEPT)
-    assert len(data["subtitle"]) <= limits.SUBTITLE_MAX_CHARS      # it was trimmed
-    assert not any(f.code == "budget_underused" and f.field == "content.subtitle"
-                   for f in findings)
-
-
-def test_keywords_are_exempt_because_the_aso_top_up_fills_them_by_machine():
-    """The model is never asked to count to 100 bytes — the ASO writer tops the
-    field up from the verified table, so a short keyword list is not its fault."""
-    _d, findings = _validate_content(_clean_content(keywords="receipt"), CONCEPT)
-    assert not any(f.code == "budget_underused" and f.field == "content.keywords"
-                   for f in findings)
+def test_banned_filler_is_a_finding_and_the_prompt_floors_are_the_validator_floors():
+    """Agent-2's prompt bans vague marketing filler, and the stated ranges
+    (promotionalText 130-145 in AGENT2_CONTENT, name 24-30 and subtitle 26-30 in
+    Agent-1's own prompt) are only real if the validator holds the same numbers."""
+    _d, findings = _validate_content(
+        _clean_content(promotionalText="A seamless, game-changing way to scan a page "
+                                       "and unlock every file you have ever owned in "
+                                       "one place, with nothing left behind."), CONCEPT)
+    hit = [f for f in findings if f.code == "banned_filler"]
+    assert hit and "seamless" in hit[0].message and "game-changing" in hit[0].message
+    # ...and reviewNotes is exempt: Apple's reviewer reads it, no user ever does.
+    assert not [f for f in _validate_content(
+        _clean_content(reviewNotes="The export path is robust."), CONCEPT)[1]
+        if f.code == "banned_filler"]
+    assert (limits.SUBTITLE_MIN_CHARS, limits.PROMOTIONAL_TEXT_MIN_CHARS,
+            limits.NAME_MIN_CHARS) == (24, 130, 20), "prompt targets and floors drifted apart"
+    short = _validate_content(_clean_content(promotionalText="Scan a page."), CONCEPT)[1]
+    assert any(f.code == "budget_underused" and f.field == "content.promotionalText"
+               for f in short)
 
 
 if __name__ == "__main__":
@@ -245,3 +232,65 @@ if __name__ == "__main__":
     for name in [n for n in dir(mod) if n.startswith("test_")]:
         getattr(mod, name)()
         print("ok", name)
+
+
+def test_a_measurement_is_not_marketing_filler():
+    """"elevation" roots to "elevat", the same as the marketing verb "elevate",
+    so the filler check rejected it. For a running, hiking or cycling app that
+    word is a measurement and there is no synonym — a live run spent three repair
+    rounds and about twelve minutes on it before halting. The verb forms stay
+    banned; only the noun is a fact."""
+    allowed = ["Records 1,240 m of elevation gain per run, with splits per kilometre.",
+               "Elevation and pace are charted side by side.",
+               "Elevations along the route are shown in metres."]
+    for text in allowed:
+        assert semantic.check_banned_words("content.description", text) == [], text
+
+    for text in ("We elevate your running experience.",
+                 "An elevated experience.",
+                 "Elevating every workout."):
+        assert semantic.check_banned_words("content.description", text), text
+
+
+def test_the_repair_loop_does_not_forget_what_it_already_fixed():
+    """The live halt this prevents: attempt 1 was rejected for a banned word,
+    attempt 2 fixed it and under-spent promotionalText, attempt 3 fixed the text
+    and put the banned word back — three generations at ~4 minutes each and no
+    listing. Only the CURRENT failure was ever sent, so the model had nothing
+    telling it to hold the earlier fix."""
+    from asc_pipeline.generation.agent_loop import run_agent
+
+    answers = [
+        {"description": "Tracks elevate gain per run.", "promotionalText": "x" * 140},
+        {"description": "Tracks 1,240 m of gain per run.", "promotionalText": "short"},
+        {"description": "Tracks 1,240 m of gain per run.", "promotionalText": "x" * 140},
+    ]
+    prompts = []
+
+    class Client:
+        def __init__(self):
+            self.n = 0
+
+        async def generate(self, system, user, repair_feedback=None, temperature=None):
+            prompts.append(repair_feedback)
+            answer = answers[min(self.n, len(answers) - 1)]
+            self.n += 1
+            return json.dumps(answer)
+
+    def validate(data):
+        findings = semantic.check_banned_words("content.description", data["description"])
+        if len(data["promotionalText"]) < 130:
+            findings += [semantic.Finding(
+                "content.promotionalText", "budget_underused",
+                f"only {len(data['promotionalText'])} of 170 chars used (write at least 130)")]
+        return data, findings
+
+    value, _ = asyncio.run(run_agent(Client(), "agent2_content", "sys", "user", None, 3, validate))
+    assert value is not None, "the loop must recover instead of halting"
+    # prompts[0] is the first call and carries no feedback; prompts[1] is what
+    # attempt 2 was told (the banned word); prompts[2] is what attempt 3 was told
+    # — the new length failure AND the banned word it had already fixed.
+    assert prompts[0] is None
+    assert "banned vague/filler wording: elevate" in prompts[1]
+    assert "promotionalText" in prompts[2] and "must not come back" in prompts[2]
+    assert "banned vague/filler wording: elevate" in prompts[2]

@@ -12,10 +12,41 @@ import logging
 from decimal import Decimal
 
 from ..halt import HaltForHuman, RetriableError
-from .asc_client import AscClient
+from .asc_client import AscApiError, AscClient
 from .jobs import Job
 
 log = logging.getLogger(__name__)
+
+
+async def _reconcile_name_with_fallbacks(client, loc_id: str, attrs: dict,
+                                         current: dict, fallbacks: list[str]) -> None:
+    """Reconcile one appInfoLocalization, surviving Apple's global name-uniqueness
+    409. Apple rejects a display name already taken by any account; the LLM cannot
+    know what is taken, so we try the manufactured name, then its fallbacks, then
+    the live reserved brand (`current["name"]`) the app was CREATED under — which
+    Apple already accepted as unique, so the terminal candidate can never 409.
+
+    Only a name-duplicate 409 (AscApiError.is_name_duplicate) is swallowed; every
+    other error propagates unchanged, so a real failure is never hidden by a name
+    swap. Subtitle and URLs in `attrs` ride along on whichever name wins."""
+    reserved = (current or {}).get("name")
+    candidates: list[str] = []
+    for n in [attrs.get("name"), *fallbacks, reserved]:
+        if n and n not in candidates:
+            candidates.append(n)
+    for i, name in enumerate(candidates):
+        try:
+            await client.reconcile("appInfoLocalizations", loc_id,
+                                   {**attrs, "name": name}, current=current)
+            if name != attrs.get("name"):
+                log.warning("app name %r shipped after Apple rejected %r as a duplicate",
+                            name, attrs.get("name"))
+            return
+        except AscApiError as e:
+            if i < len(candidates) - 1 and e.is_name_duplicate():
+                log.warning("app name %r rejected by Apple as a duplicate, trying next", name)
+                continue
+            raise
 
 
 # Conflict handling is NOT done here per-site. Every ASC write goes through
@@ -64,7 +95,9 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
             # as `current` instead of making reconcile re-read the resource.
             loc_id, current = existing.get(loc) or \
                 await client.create_app_info_localization(app_info_id, loc, attrs)
-            await client.reconcile("appInfoLocalizations", loc_id, attrs, current=current)
+            await _reconcile_name_with_fallbacks(
+                client, loc_id, attrs, current,
+                plan.get("app_name_fallbacks", {}).get(loc, []))
 
         async def age_rating() -> None:
             if not plan.get("age_rating"):
@@ -113,7 +146,7 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
         version_id, version_current = editable
 
         # Editable path: reconcile the version + its localizations + review details.
-        # releaseType (Agent-3 output) is a version attribute. earliestReleaseDate
+        # releaseType (Field Normalizer output) is a version attribute. earliestReleaseDate
         # for SCHEDULED is deferred — Apple wants a date-time and normalizes the
         # timezone, which the read-back reconcile can't safely compare yet.
         await client.reconcile("appStoreVersions", version_id, {

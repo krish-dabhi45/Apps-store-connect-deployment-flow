@@ -252,3 +252,62 @@ def test_preflight_names_the_exact_missing_field():
     assert len(halt.reasons) == 1
     assert "review.contact_phone is missing" in halt.reasons[0]
     assert "review.contact_first_name" not in halt.reasons[0]  # not a laundry list
+
+
+def _plan_with_subs(*product_ids):
+    return {"version": {"versionString": "1.4.0"},
+            "products": {"subscription_group": "Stride Pro",
+                         "subscriptions": [{"product_id": p} for p in product_ids]},
+            "review_details": {}}
+
+
+class _SubsClient:
+    """Every subscription exists and every one is MISSING_METADATA."""
+
+    def __init__(self, state="MISSING_METADATA"):
+        self.state = state
+
+    async def find_subscription_group(self, app_id, name):
+        return "G1"
+
+    async def find_subscription(self, group_id, product_id):
+        return f"S-{product_id}"
+
+    async def subscription_state(self, sub_id):
+        return self.state
+
+
+def test_subscriptions_missing_the_same_thing_are_one_blocker_not_one_each():
+    """A live halt printed the same 40-word fix twice, once per subscription, run
+    together with an unrelated build blocker into a single 90-word line. Three
+    subscriptions missing the same two fields is ONE thing to fix."""
+    from asc_pipeline.orchestrator import _subscription_blockers
+
+    reasons = asyncio.run(_subscription_blockers(
+        _SubsClient(), "APP1", _plan_with_subs("bz.stride.pro.weekly", "bz.stride.pro.yearly")))
+    assert len(reasons) == 1, reasons
+    assert "2 subscriptions are" in reasons[0]
+    assert "bz.stride.pro.weekly, bz.stride.pro.yearly" in reasons[0]
+    assert reasons[0].count("review_screenshot") == 1, "the fix is stated once, not per product"
+
+    one = asyncio.run(_subscription_blockers(
+        _SubsClient(), "APP1", _plan_with_subs("bz.stride.pro.weekly")))
+    assert "1 subscription is" in one[0], one          # the sentence reads either way
+
+
+def test_a_halt_renders_one_line_per_blocker():
+    """`str(halt)` used to join every reason with "; ", which is what turned a
+    missing binary and two incomplete subscriptions into one unreadable line."""
+    from asc_pipeline.halt import PipelineHalt
+
+    single = PipelineHalt("submit", ["no build uploaded for version 1.4.0"])
+    assert str(single) == "halt at submit: no build uploaded for version 1.4.0"
+
+    many = PipelineHalt("submit", ["no build uploaded", "2 subscriptions are MISSING_METADATA"])
+    lines = str(many).splitlines()
+    assert lines[0] == "halt at submit — 2 blockers, fix them in this order:"
+    assert lines[1].strip() == "1. no build uploaded"
+    assert lines[2].strip() == "2. 2 subscriptions are MISSING_METADATA"
+
+    # A caller that reports the same cause twice cannot produce a wall of text.
+    assert PipelineHalt("submit", ["same", "same"]).reasons == ["same"]

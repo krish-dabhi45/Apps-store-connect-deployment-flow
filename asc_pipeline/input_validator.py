@@ -98,7 +98,7 @@ def to_concept(pi: PipelineInput) -> dict:
         "tone": pi.concept.tone,
         # Drives whatsNew: present = update, empty = first release.
         "changelog": pi.concept.changelog,
-        # Agent-1 is told purchases exist so it does not write its own terms;
+        # Agent-2 is told purchases exist so it does not write its own terms;
         # the exact disclosure is appended deterministically from this object.
         "monetization": pi.monetization,
         "has_purchases": pi.monetization.has_purchases,
@@ -106,7 +106,7 @@ def to_concept(pi: PipelineInput) -> dict:
         "supportUrl": pi.urls.support_url,
         "privacyPolicyUrl": pi.urls.privacy_policy_url,
         "privacyChoicesUrl": pi.urls.privacy_choices_url,
-        # For Agent-2 Privacy Mapper.
+        # For Agent-3 Privacy Mapper.
         "privacy": {
             "collects_data": pi.privacy.collects_data,
             "collected": [item.model_dump() for item in pi.privacy.collected],

@@ -33,3 +33,7 @@ build/
 input.json
 arruler.input.json
 examples/
+01.json
+01.logs
+defaults.json
+agent1_listing.py

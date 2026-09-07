@@ -44,8 +44,8 @@ class AppIdentity(BaseModel):
     # Kept as an accepted field only so inputs that still carry a "sku" load; any
     # value here is overridden with bundle_id.
     sku: str = ""
-    # Passthrough, not Agent-1-generated, despite the architecture diagram
-    # listing "Primary/Secondary Category" under Agent-1: category placement
+    # Passthrough, not Agent-2-generated, despite the architecture diagram
+    # listing "Primary/Secondary Category" under Agent-2: category placement
     # has real business/legal consequences (wrong category = rejection or
     # mis-discovery), which is exactly the class of decision the rest of this
     # contract hard-blocks on rather than letting an LLM choose. Kept as a
@@ -146,7 +146,7 @@ class DeployOptions(BaseModel):
 
 
 class PrivacyItem(BaseModel):
-    """One collected data type, in natural language. Agent-2 maps `data`/`purpose`
+    """One collected data type, in natural language. Agent-3 maps `data`/`purpose`
     to Apple catalog tokens; `linked_to_user`/`used_for_tracking` deterministically
     derive the dataProtections."""
     model_config = ConfigDict(extra="forbid")
@@ -157,7 +157,7 @@ class PrivacyItem(BaseModel):
 
 
 class DataTypeUsage(BaseModel):
-    """A deterministic App Privacy declaration that bypasses Agent-2 — it uses
+    """A deterministic App Privacy declaration that bypasses Agent-3 — it uses
     Apple's exact published data-type and purpose names and is pushed to Iris
     verbatim. Use this (not `collected`) when the privacy label must be exact,
     since privacy is legally load-bearing and an LLM guess is pure downside."""
@@ -199,7 +199,7 @@ class PrivacyInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     collects_data: bool = False
     collected: list[PrivacyItem] = Field(default_factory=list)
-    # Deterministic app-specific declaration: when present, these (not Agent-2's
+    # Deterministic app-specific declaration: when present, these (not Agent-3's
     # mapping of `collected`) are what gets merged with the standard label.
     data_types: list[DataTypeUsage] = Field(default_factory=list)
 

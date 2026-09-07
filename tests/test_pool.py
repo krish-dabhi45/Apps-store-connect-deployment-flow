@@ -1,4 +1,4 @@
-"""Offline tests for the NVIDIA key pool using a fake clock (no real time, no API)."""
+"""Offline tests for the LLM key pool using a fake clock (no real time, no API)."""
 
 import asyncio
 import sys

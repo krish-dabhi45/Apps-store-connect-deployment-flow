@@ -67,8 +67,9 @@ _DEFAULT_STATE_PATH = "secrets/apple_storage_state.json"
 # cron entry, `python -m asc_pipeline` from another folder). A missed cache is a
 # Keychain prompt, so the path that exists purely to avoid prompting became the
 # thing causing them.
-_APP_HOME = Path.home() / ".asc-pipeline"
-_DEFAULT_KEY_CACHE = str(_APP_HOME / "secrets" / ".chrome_safe_storage_key")
+from ...config import APP_HOME  # THE config dir, defined once in config.py
+
+_DEFAULT_KEY_CACHE = str(APP_HOME / "secrets" / ".chrome_safe_storage_key")
 
 
 def _chrome_root() -> Path:

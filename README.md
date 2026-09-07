@@ -10,7 +10,7 @@ and stops at App Review (UNDER REVIEW). Apple's review itself is out of scope.
 - pip
 - Git
 - App Store Connect API key (.p8 file + Key ID + Issuer ID)
-- NVIDIA NIM API key (from build.nvidia.com)
+- NVIDIA API key (from build.nvidia.com)
 
 ## Install
 
@@ -36,7 +36,10 @@ You will need:
 - **ASC Key ID** — from `AuthKey_<KEYID>.p8` filename (App Store Connect > Users and Access > Integrations > Keys)
 - **ASC Issuer ID** — shown above the keys table
 - **Path to the .p8 file** — full path, e.g. `/home/you/AuthKey_ABC123.p8`
-- **NVIDIA NIM API key(s)** — from build.nvidia.com (comma-separated for multiple keys)
+- **NVIDIA API key + model id** — from build.nvidia.com; every agent runs on it
+
+The endpoint defaults in code (`https://integrate.api.nvidia.com/v1`) — set it in
+`.env` only to point somewhere else.
 
 Config lives at `~/.asc-pipeline/`:
 
@@ -44,7 +47,7 @@ Config lives at `~/.asc-pipeline/`:
 ~/.asc-pipeline/
 ├── .env              # all config (API keys, tuning knobs)
 ├── secrets/          # session state, Chrome key cache
-├── output/           # manufactured submissions, ASO cache
+├── output/           # manufactured submissions
 ├── runs/             # dashboard job logs
 └── asc_jobs.db       # durable job store
 ```
@@ -99,11 +102,9 @@ input.json
    ├──────────► PROVISION APP (concurrent with manufacture)
    │              find by bundle_id → reuse or create via Iris
    │
-MANUFACTURE        LangGraph, 4 agents + 1 deterministic step
-   │  Agent-1 Content     (LLM → listing fields → validate → repair)
-   │  Agent-4 ASO         (live App Store SERP → ranked keywords)
-   │  Agent-4a ASO Writer (LLM → title/subtitle/keywords to Apple caps)
-   │  Agent-2 Privacy     (LLM temp 0 → Apple privacy data-type names)
+MANUFACTURE        LangGraph, 2 agents + 1 deterministic step, in parallel
+   │  Agent-1 Content     (NVIDIA → the whole listing → validate → repair)
+   │  Agent-3 Privacy     (NVIDIA temp 0 → Apple privacy data-type names)
    │  Field Normalizer    (no LLM — copyright/release/territories/price)
    │
    ▼  Submission

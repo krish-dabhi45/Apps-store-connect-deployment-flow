@@ -24,10 +24,24 @@ class InputBlocked(Exception):
 
 
 class PipelineHalt(Exception):
+    """Reasons stay a LIST, and str() renders them one per line.
+
+    They used to be joined with "; ", which turned three unrelated blockers — a
+    missing binary and two incomplete subscriptions — into a single 90-word
+    sentence that read as one incoherent error. Duplicates are dropped here too,
+    so a caller that reports the same cause twice cannot produce a wall of
+    repeated text.
+    """
+
     def __init__(self, stage: str, reasons: list[str]):
         self.stage = stage
-        self.reasons = reasons
-        super().__init__(f"halt at {stage}: " + "; ".join(reasons))
+        self.reasons = list(dict.fromkeys(reasons))          # de-duped, order kept
+        if len(self.reasons) == 1:
+            super().__init__(f"halt at {stage}: {self.reasons[0]}")
+        else:
+            numbered = "\n".join(f"  {i}. {r}" for i, r in enumerate(self.reasons, 1))
+            super().__init__(f"halt at {stage} — {len(self.reasons)} blockers, "
+                             f"fix them in this order:\n{numbered}")
 
 
 class RetriableError(RuntimeError):

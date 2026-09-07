@@ -126,6 +126,17 @@ class NvidiaClient:
                         log.info("nvidia request ok, attempt %d/%d (%.1fs)",
                                  attempt, self._max_retries, time.monotonic() - start)
                         return content
+            except (httpx.UnsupportedProtocol, httpx.InvalidURL) as e:
+                # httpx.UnsupportedProtocol subclasses TransportError, so without
+                # this branch a URL that can never work was retried four times
+                # with backoff and then reported as a transport failure — naming
+                # neither the setting at fault nor the fix. The value itself is
+                # NOT echoed: this fires precisely when someone has pasted an API
+                # key into the endpoint, and an exception message is a log line.
+                raise NvidiaError(
+                    f"NVIDIA_BASE_URL is not a usable endpoint URL (missing the http:// or "
+                    f"https:// scheme), so no request was sent. Fix NVIDIA_BASE_URL in "
+                    f"~/.asc-pipeline/.env.") from e
             except CircuitOpen as e:
                 raise NvidiaError(f"key pool exhausted: {e}") from e
             except httpx.TransportError as e:

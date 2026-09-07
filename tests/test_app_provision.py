@@ -274,3 +274,87 @@ if __name__ == "__main__":
         fn()
         print("PASS", fn.__name__)
     print(f"\n{len(fns)} passed")
+
+
+async def _no_sleep(_seconds):
+    return None
+
+
+def test_a_created_app_carries_agent1s_researched_name_not_the_input_title():
+    """input.app.name is the working title an operator types to get a record
+    created; Agent-1 researches the name that should actually be on the store.
+    Creating with the input title left the working title on the record whenever a
+    run halted before PUSH_API, which is where the rename used to happen."""
+    created = {}
+
+    class Iris:
+        async def create_app(self, **kw):
+            created.update(kw)
+
+    class Asc:
+        async def find_app_id(self, bundle_id):
+            return None if not created else "APP1"
+
+        async def find_bundle_id_resource(self, bundle_id):
+            return "BID1"
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        name_ready = loop.create_future()
+        name_ready.set_result("Stride: Run Pace Coach")
+        return await ensure_app(
+            Asc(), Iris(), bundle_id="bz.stride.app", name="Stride",
+            name_from_agent1=name_ready, sku="STRIDE1", primary_locale="en-US",
+            platform="IOS", version_string="1.4.0", readback_attempts=2,
+            readback_interval=0, sleep=_no_sleep)
+
+    assert asyncio.run(run()) == "APP1"
+    assert created["name"] == "Stride: Run Pace Coach", created
+
+
+def test_a_failed_agent1_falls_back_to_the_input_name_instead_of_hanging():
+    """The waiter is resolved on Agent-1's failure path too — an unresolved future
+    would hang provisioning behind a failed agent, with no error to show for it."""
+    created = {}
+
+    class Iris:
+        async def create_app(self, **kw):
+            created.update(kw)
+
+    class Asc:
+        async def find_app_id(self, bundle_id):
+            return None if not created else "APP1"
+
+        async def find_bundle_id_resource(self, bundle_id):
+            return "BID1"
+
+    async def run():
+        name_ready = asyncio.get_running_loop().create_future()
+        name_ready.set_result(None)                     # Agent-1 produced no name
+        return await ensure_app(
+            Asc(), Iris(), bundle_id="bz.stride.app", name="Stride",
+            name_from_agent1=name_ready, sku="STRIDE1", primary_locale="en-US",
+            platform="IOS", version_string="1.4.0", readback_attempts=2,
+            readback_interval=0, sleep=_no_sleep)
+
+    assert asyncio.run(run()) == "APP1"
+    assert created["name"] == "Stride"
+
+
+def test_an_existing_app_never_waits_for_agent1():
+    """The overlap between provisioning and manufacture is the whole point of
+    running them concurrently. Only a create needs a name; a find must not block
+    on an agent that is still researching."""
+    class Asc:
+        async def find_app_id(self, bundle_id):
+            return "APP1"
+
+    async def run():
+        never = asyncio.get_running_loop().create_future()   # deliberately unresolved
+        return await asyncio.wait_for(
+            ensure_app(Asc(), None, bundle_id="bz.stride.app", name="Stride",
+                       name_from_agent1=never, sku="S", primary_locale="en-US",
+                       platform="IOS", version_string="1.4.0"),
+            timeout=1.0)
+
+    assert asyncio.run(run()) == "APP1"

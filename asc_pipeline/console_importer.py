@@ -263,7 +263,7 @@ def import_console_document(doc: dict) -> tuple[PipelineInput, list[Coverage]]:
     if take("app_review_information", "Notes") is not None:
         report.append(Coverage(
             "app_review_information", "Notes", "unsupported",
-            "the pipeline's reviewNotes is authored by Agent-1 from the concept; "
+            "the pipeline's reviewNotes is authored by Agent-2 from the concept; "
             "there is no field for verbatim human-authored review notes yet"))
 
     # ---- app_privacy ------------------------------------------------------
@@ -280,7 +280,7 @@ def import_console_document(doc: dict) -> tuple[PipelineInput, list[Coverage]]:
     if data_types:
         mapped("app_privacy", "Data Types",
                f"privacy.collected ({len(collected)} entries; names are already Apple "
-               "taxonomy, Agent-2 maps them 1:1)")
+               "taxonomy, Agent-3 maps them 1:1)")
 
     # ---- pricing_and_availability -----------------------------------------
     avail_raw = take("pricing_and_availability", "App Availability") or {}
@@ -360,7 +360,7 @@ def import_console_document(doc: dict) -> tuple[PipelineInput, list[Coverage]]:
         changelog = [ln.strip("-* ").strip() for ln in whats_new.splitlines() if ln.strip()]
     if changelog:
         mapped("version_level_info", "What's New",
-               "concept.changelog — Agent-1 writes whatsNew from exactly these items")
+               "concept.changelog — Agent-2 writes whatsNew from exactly these items")
 
     # ---- in-app purchases (monetization -> description disclosure) --------
     iap = take("pricing_and_availability", "In-App Purchases") or {}
@@ -381,7 +381,7 @@ def import_console_document(doc: dict) -> tuple[PipelineInput, list[Coverage]]:
                           take("app_store_description", "Description"), "concept.pitch")
     if description:
         mapped("app_store_description", "Description",
-               "concept.pitch — Agent-1 GENERATES the listing copy grounded in this "
+               "concept.pitch — Agent-2 GENERATES the listing copy grounded in this "
                "text and the character limits; it is not passed through verbatim")
 
     # Anything in the document we did not explicitly handle is surfaced, not dropped.

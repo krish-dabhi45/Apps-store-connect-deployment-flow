@@ -1,7 +1,7 @@
-"""Shared NVIDIA NIM API-key pool.
+"""Shared LLM API-key pool.
 
-NVIDIA NIM free tier ceiling is 40 RPM PER KEY. With two accounts the pool's
-combined ceiling is 80 RPM. This is a batch-throughput tool: for a single app
+Each key gets its own bucket of PERPLEXITY_RPM requests per minute (default 40), so N
+keys multiply the ceiling. This is a batch-throughput tool: for a single app
 (~8 field calls) the ceiling is never touched — latency dominates. It matters
 when many submissions run concurrently.
 

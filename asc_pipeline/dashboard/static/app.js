@@ -21,11 +21,17 @@ const ROW_HTML = {
     <input class="p-id" placeholder="product id, e.g. com.app.removeads">
     <select class="p-type"><option>NON_CONSUMABLE</option><option>CONSUMABLE</option><option>NON_RENEWING_SUBSCRIPTION</option></select>
     <input class="p-price" placeholder="price, e.g. 2.99" data-re="^\\d+\\.\\d{2}$">`,
+  // description and review_screenshot are NOT optional extras: Apple leaves a
+  // subscription in MISSING_METADATA without them, and a MISSING_METADATA product
+  // cannot be added to a review submission. Omitting them from this row is what
+  // made every dashboard-launched deploy halt at submit.
   subs: () => `
     <input class="p-name" placeholder="name (≤30)" maxlength="30">
     <input class="p-id" placeholder="product id">
     <select class="p-period"><option>ONE_WEEK</option><option>ONE_MONTH</option><option>TWO_MONTHS</option><option>THREE_MONTHS</option><option>SIX_MONTHS</option><option>ONE_YEAR</option></select>
-    <input class="p-price" placeholder="price, e.g. 4.99" data-re="^\\d+\\.\\d{2}$">`,
+    <input class="p-price" placeholder="price, e.g. 4.99" data-re="^\\d+\\.\\d{2}$">
+    <input class="p-desc" placeholder="description (≤45) — required by Apple" maxlength="45">
+    <input class="p-shot" placeholder="App Review screenshot: absolute path to the paywall page (min 640x920)">`,
   screens: () => `
     <select class="s-type"><option>APP_IPHONE_67</option><option>APP_IPHONE_65</option><option>APP_IPHONE_61</option><option>APP_IPHONE_58</option><option>APP_IPHONE_55</option><option>APP_IPHONE_47</option><option>APP_IPAD_PRO_129</option><option>APP_IPAD_PRO_3GEN_129</option><option>APP_IPAD_PRO_3GEN_11</option><option>APP_IPAD_105</option><option>APP_IPAD_97</option></select>
     <div class="s-up">
@@ -215,16 +221,24 @@ function buildInput() {
       price: r.querySelector(".p-price").value.trim(),
     };
   });
+  const SUB_FIELD = { id: "product_id", desc: "description", shot: "review_screenshot" };
   const subs = rows("subs").map((r, i) => {
-    ["name", "id", "period", "price"].forEach((k) =>
+    ["name", "id", "period", "price", "desc", "shot"].forEach((k) =>
       (r.querySelector(`.p-${k}`).dataset.field =
-        `products.subscriptions.${i}.${k === "id" ? "product_id" : k}`));
-    return {
+        `products.subscriptions.${i}.${SUB_FIELD[k] || k}`));
+    const sub = {
       name: r.querySelector(".p-name").value.trim(),
       product_id: r.querySelector(".p-id").value.trim(),
       period: r.querySelector(".p-period").value,
       price: r.querySelector(".p-price").value.trim(),
     };
+    // Sent only when filled. The model defaults both to "", and an empty string
+    // for review_screenshot would trip the validator's file-exists check.
+    const desc = r.querySelector(".p-desc").value.trim();
+    const shot = r.querySelector(".p-shot").value.trim();
+    if (desc) sub.description = desc;
+    if (shot) sub.review_screenshot = shot;
+    return sub;
   });
   const group = v("products.subscription_group");
   if (iaps.length || subs.length || group) {
@@ -232,6 +246,10 @@ function buildInput() {
       base_territory: v("products.base_territory") || "USA",
       in_app_purchases: iaps, subscription_group: group, subscriptions: subs,
     };
+    // Without a group display name Apple holds the WHOLE group incomplete, which
+    // keeps every subscription in it MISSING_METADATA however complete each one is.
+    const groupName = v("products.subscription_group_name");
+    if (groupName) input.products.subscription_group_name = groupName;
   }
 
   const screens = rows("screens").map((r, i) => {
@@ -466,9 +484,7 @@ $("#btn-deploy").onclick = async () => {
 const STAGES = [
   { re: /input valid:/, label: "Input validated (front gate)" },
   { re: /App Store Connect: /, label: "ASC checked — app/version assessed" },
-  { re: /agent4_aso: \d+ verified keywords|agent4_aso: cache hit/,
-    label: "ASO keywords harvested (Agent-4, live App Store)" },
-  { re: /manufacture ok:/, label: "Content manufactured (Agent-1/2 + ASO writer)" },
+  { re: /manufacture ok:/, label: "Listing manufactured (Agent-1 + Agent-3)" },
   { re: /submission stored:/, label: "Submission JSON stored to output/" },
   { re: /deploy ok:/, label: "Deployed — pushed to App Store Connect" },
   { re: /review submission created:|already submitted/, label: "Submitted to App Review" },
@@ -549,27 +565,17 @@ function renderChanges(log) {
 
 // Apple's own caps, so an over-long field is visible here rather than at push time.
 const FIELD_CAPS = { name: 30, subtitle: 30, keywords: 100 };
-const ASO_RE = /agent4_aso: (\d+) verified keywords in ([\d.]+)s/;
-const ASO_CACHE_RE = /agent4_aso: cache hit \((\d+) keywords\)/;
-const ASO_FELL_BACK_RE = /falling back to Agent-1 keywords|keeping Agent-1's/;
+const ASO_BYTES_RE = /agent1_content: .*keywords=(\d+)\/(\d+) bytes/;
 
-// The three fields Agent-4a decides. Without this the operator's only view of what
-// ASO chose is the raw log or the submission file on disk.
+// The three fields Agent-1 writes. Without this the operator's only view of
+// what it chose is the raw log or the submission file on disk.
 function renderListing(listing, log) {
   const box = $("#run-listing");
   if (!listing) { box.className = "hidden"; return; }
-  const live = ASO_RE.exec(log);
-  const cached = ASO_CACHE_RE.exec(log);
-  let note;
-  if (ASO_FELL_BACK_RE.test(log)) {
-    note = "ASO fell back — these are Agent-1's own fields (see the log for why).";
-  } else if (live) {
-    note = `${live[1]} SERP-verified keywords harvested in ${live[2]}s.`;
-  } else if (cached) {
-    note = `${cached[1]} keywords served from cache — no App Store requests.`;
-  } else {
-    note = "ASO spur did not run (ASO_ENABLED=0).";
-  }
+  const spend = ASO_BYTES_RE.exec(log);
+  const note = spend
+    ? `Agent-1 wrote these — keyword field ${spend[1]}/${spend[2]} bytes.`
+    : "Agent-1 wrote these.";
   box.className = "banner ok";
   box.innerHTML = "<strong>App Store listing produced</strong>" +
     `<div class="muted">${note}</div><ul>` +
@@ -691,6 +697,10 @@ function importInput(o) {
     r.querySelector(".p-id").value = p.product_id || "";
     r.querySelector(".p-period").value = p.period || "ONE_MONTH";
     r.querySelector(".p-price").value = p.price || "";
+    // Must round-trip, or importing a complete example and pressing deploy
+    // silently ships a subscription Apple will hold at MISSING_METADATA.
+    r.querySelector(".p-desc").value = p.description || "";
+    r.querySelector(".p-shot").value = p.review_screenshot || "";
   }));
   (o.media?.screenshots || []).forEach((s) => addRow("screens", (r) => {
     r.querySelector(".s-type").value = s.display_type || "APP_IPHONE_65";
@@ -877,12 +887,25 @@ function renderHealth(d) {
     box.innerHTML = `<strong>Configuration problem:</strong> ${esc(d.message || "unusable")}`;
     return;
   }
-  box.className = "wide banner ok";
-  box.innerHTML = "<strong>Status</strong>" + dl([
+  // A key that cannot authenticate against the configured endpoint is loadable,
+  // so the banner would otherwise read "ok" right up until the run 401s minutes
+  // in. Show it as the failure it is, at the top, with the file to fix.
+  const warns = d.warnings || [];
+  box.className = warns.length ? "wide banner err" : "wide banner ok";
+  box.innerHTML = (warns.length
+      ? "<strong>Configuration will fail</strong><ul>" +
+        warns.map((w) => `<li>${esc(w)}</li>`).join("") +
+        `</ul><p class="note">Fix it in the fields below and save — this page writes ` +
+        `<code>${esc(d.env_path)}</code>, the only file the pipeline reads.</p>`
+      : "<strong>Status</strong>") + dl([
     ["ASC Key ID", esc(d.asc_key_id)],
     [".p8 key file", `${yn(d.asc_p8_exists)} <code>${esc(d.asc_p8_path)}</code>`],
-    ["NVIDIA keys", `${d.nvidia_key_count} loaded`],
-    ["ASO harvest", d.aso_enabled ? "on" : "off"],
+    // Provider, model and key shown together: they are one decision, and the
+    // failures worth catching are all disagreements between them.
+    ["LLM (NVIDIA)", `<code>${esc(d.nvidia_base_url || "—")}</code> · model ` +
+      `<code>${esc(d.nvidia_model || "(unset)")}</code> · key ` +
+      `<code>${esc(d.nvidia_key_fingerprint || "(none)")}</code>`],
+    ["Config file", `<code>${esc(d.env_path)}</code>`],
     ["Apple ID", esc(d.apple_id || "— (not set)")],
     ["ASC web session", d.session_fresh
       ? "fresh — ready to create apps"

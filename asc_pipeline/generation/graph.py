@@ -1,26 +1,16 @@
 """Manufacture agent graph (LangGraph) — the locked agents, each driven by a
 guardrail system prompt (generation/prompts.py) and enforced by a validator.
 
-  START --fan out--> [Agent-1 Content] [Agent-2 Privacy] [Field Normalizer]
-                            |                 |                 |
-                            v                 |                 |
-                     [Agent-4 ASO Keywords]   |                 |
-                            |                 |                 |
-                            v                 |                 |
-                     [Agent-4a ASO Writer]    |                 |
-                            |                 |                 |
-                            +------- aggregate (join) ----------+ --> END
+  START --fan out--> [Agent-1 Content] [Agent-3 Privacy] [Field Normalizer]
+                            |                 |                  |
+                            +--------- aggregate (join) ---------+ --> END
 
-Agent-4 and its writer sub-agent hang off Agent-1 rather than off START because
-they consume Agent-1's finished description. Agent-2 and the Normalizer keep
-their own START edges, so only this one spur is sequential and the privacy /
-normalizer work still hides under Agent-1's latency.
+One provider, one model: both agents run on the NVIDIA client. Agent-1 writes
+the whole listing — the three fields Apple ranks and the body copy — so there is
+no second agent to reconcile with and no field owned in two places.
 
-Each agent's own module (content_generator.py, privacy_mapper.py, aso_writer.py)
-runs its JSON parse/validate/repair loop via agent_loop.py. The aggregator here
-joins them plus passthrough into `Submission`, preferring the ASO writer's
-name/subtitle/keywords over the ones Agent-1 guessed when the ASO spur produced
-any — an ASO failure degrades to Agent-1's fields, it never halts the run.
+Each agent's own module (content_generator.py, privacy_mapper.py) runs its own
+JSON parse/validate/repair loop via agent_loop.py.
 """
 
 from __future__ import annotations
@@ -32,11 +22,9 @@ from langgraph.graph import END, START, StateGraph
 
 from ..validators import normalize_rules, semantic
 from .agent_loop import Findings, LLMClient
-from .aso_keywords import AsoEngine, make_agent4_aso
-from .aso_writer import make_agent4a_aso_writer
 from .content_generator import make_agent1_content
 from .field_normalizer import normalize_fields
-from .privacy_mapper import make_agent2_privacy
+from .privacy_mapper import make_agent3_privacy
 from .submission import LocalizedListing, Submission
 
 
@@ -64,8 +52,6 @@ class ManufactureState(TypedDict):
     content: dict
     privacy: list
     normalized: dict
-    aso: list                 # Agent-4: SERP-verified ranked keyword rows ([] = none)
-    aso_listing: dict         # Agent-4a: {name, subtitle, keywords} ({} = keep Agent-1's)
     findings: Annotated[Findings, operator.add]
     submission: Optional[dict]
 
@@ -77,21 +63,22 @@ def aggregator_node(state: ManufactureState) -> dict:
     copyright_val = normalized.get("copyright")
     if not copyright_val:
         return {"findings": [semantic.Finding("copyright", "missing",
-                                              "Agent-3 produced null copyright (missing year or legal entity)")],
+                                              "the Field Normalizer produced null copyright (missing year or legal entity)")],
                 "submission": None}
     cf = semantic.check_copyright_date("copyright", copyright_val)
     if cf:
         return {"findings": cf, "submission": None}
-    # The ASO spur overrides exactly the three ranked fields and nothing else. It
-    # is empty whenever ASO is disabled, the harvest came back dry, or the writer
-    # exhausted its repair loop — in every one of those cases Agent-1's already
-    # validated fields ship, which is precisely the behaviour before Agent-4 existed.
-    aso = state.get("aso_listing") or {}
+    # Agent-1 writes these three as part of its one answer, and its validator has
+    # already held them to Apple's caps. This is the belt-and-braces case of a
+    # listing reaching here with a field missing and no Finding attached.
+    if not all(content.get(f) for f in ("name", "subtitle", "keywords")):
+        return {"findings": [semantic.Finding(
+            "content", "missing",
+            "no name/subtitle/keywords in Agent-1's answer")], "submission": None}
     try:
         listing = LocalizedListing(
-            locale=c["locale"], name=aso.get("name") or c.get("app_name") or content["name"],
-            subtitle=aso.get("subtitle") or content.get("subtitle", ""),
-            description=content["description"], keywords=aso.get("keywords") or content.get("keywords", ""),
+            locale=c["locale"], name=content["name"], subtitle=content["subtitle"],
+            description=content["description"], keywords=content["keywords"],
             promotionalText=content.get("promotionalText", ""), whatsNew=content.get("whatsNew", ""),
             marketingUrl=c.get("marketingUrl", ""), supportUrl=c.get("supportUrl", ""),
             privacyPolicyUrl=c.get("privacyPolicyUrl", ""),
@@ -116,31 +103,16 @@ def aggregator_node(state: ManufactureState) -> dict:
 def build_graph(client: LLMClient, max_attempts: int = 3,
                 content_temperature: float | None = None,
                 privacy_temperature: float = 0.0,
-                aso: AsoEngine | None = None,
-                aso_temperature: float | None = None,
-                aso_client: LLMClient | None = None):
-    """`aso=None` (the default) makes the ASO spur two no-op node traversals, so
-    offline tests and ASO_ENABLED=0 runs keep the exact pre-Agent-4 wall clock."""
+                name_ready=None):
     g = StateGraph(ManufactureState)
-    g.add_node("agent1_content", make_agent1_content(client, max_attempts, content_temperature))
-    g.add_node("agent2_privacy", make_agent2_privacy(client, max_attempts, privacy_temperature))
+    g.add_node("agent1_content", make_agent1_content(client, max_attempts, content_temperature,
+                                                     name_ready))
+    g.add_node("agent3_privacy", make_agent3_privacy(client, max_attempts, privacy_temperature))
     g.add_node("normalizer", normalizer_node)
-    g.add_node("aso_keywords", make_agent4_aso(aso, client))
-    # aso_client lets Agent-4a run on a cheaper/faster model than Agent-1: it copies
-    # one entry from a pre-ranked shortlist, which is selection rather than reasoning.
-    g.add_node("aso_writer", make_agent4a_aso_writer(aso_client or client, max_attempts,
-                                                     aso_temperature))
     g.add_node("aggregate", aggregator_node)
-    for agent in ("agent1_content", "agent2_privacy", "normalizer"):
+    for agent in ("agent1_content", "agent3_privacy", "normalizer"):
         g.add_edge(START, agent)
-    # Agent-2 and the Normalizer join directly; Agent-1 joins THROUGH the ASO spur.
-    # aggregate is transitively downstream of Agent-1 either way, so it still waits
-    # for `content` — no second agent1->aggregate edge is needed to guarantee that.
-    for agent in ("agent2_privacy", "normalizer"):
         g.add_edge(agent, "aggregate")
-    g.add_edge("agent1_content", "aso_keywords")
-    g.add_edge("aso_keywords", "aso_writer")
-    g.add_edge("aso_writer", "aggregate")
     g.add_edge("aggregate", END)
     return g.compile()
 
@@ -148,12 +120,10 @@ def build_graph(client: LLMClient, max_attempts: int = 3,
 async def run_manufacture(client: LLMClient, concept: dict, max_attempts: int = 3,
                           content_temperature: float | None = None,
                           privacy_temperature: float = 0.0,
-                          aso: AsoEngine | None = None,
-                          aso_temperature: float | None = None,
-                          aso_client: LLMClient | None = None) -> dict:
+                          name_ready=None) -> dict:
     graph = build_graph(client, max_attempts, content_temperature, privacy_temperature,
-                        aso, aso_temperature, aso_client)
+                        name_ready)
     return await graph.ainvoke({
         "concept": concept, "content": {}, "privacy": [], "normalized": {},
-        "aso": [], "aso_listing": {}, "findings": [], "submission": None,
+        "findings": [], "submission": None,
     })

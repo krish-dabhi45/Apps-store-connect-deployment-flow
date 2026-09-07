@@ -29,7 +29,7 @@ Then write the config. The tool reads it from the **config home**
 dashboard's **Configuration** card — which creates it there:
 
 ```bash
-asc-pipeline setup        # prompts for ASC keys + NVIDIA keys, writes ~/.asc-pipeline/.env
+asc-pipeline setup        # prompts for ASC keys + the NVIDIA key/model, writes ~/.asc-pipeline/.env
 ```
 
 Sanity-check config without printing a secret:
@@ -57,8 +57,8 @@ Run one layer at a time:
 |---|---|---|
 | `python tests/test_foundation.py` | contracts, validators, JWT (ES256) | 5 |
 | `python tests/test_config.py` | env loading, secret redaction, bounds | 6 |
-| `python tests/test_pool.py` | NVIDIA key pool: 80 RPM ceiling, 429 reroute, breaker | 3 |
-| `python tests/test_nvidia_client.py` | NVIDIA client: streaming, retry, 429 reroute | 8 |
+| `python tests/test_pool.py` | LLM key pool: per-key RPM ceiling, 429 reroute, breaker | 3 |
+| `python tests/test_nvidia_client.py` | Chat-completions client: streaming, retry, 429 reroute | 12 |
 | `python tests/test_manufacture.py` | agent graph: parallel fan-out, repair loop, aggregate | 13 |
 | `python tests/test_input_and_plan.py` | input hard-blocks + deploy-plan shaping | 16 |
 | `python tests/test_importer.py` | ASC-console document → PipelineInput import | 6 |
@@ -72,12 +72,17 @@ Run one layer at a time:
 
 ## 2. Run the manufacture graph **[NOW]**
 
-Three branches run concurrently: Agent-1 Content and Agent-2 Privacy call the
-model, the Field Normalizer does not. Agent-1's branch continues into the ASO
-spur — Agent-4 turns its finished description into SERP-verified keywords and
-Agent-4a packs them into name/subtitle/keywords. Each agent's system prompt fixes
-a **JSON** output shape, which is then parsed and validated against the exact
-expected shape (limits, enums). Supply your own client:
+Three branches run concurrently: Agent-1 Content and Agent-3 Privacy call the
+model, the Field Normalizer does not. One provider: both agents run on NVIDIA NIM
+(`NVIDIA_MODEL`, streamed chat completions) from one key pool. Agent-1 writes the
+whole listing in one JSON answer — the three fields Apple ranks (name, subtitle,
+keywords) and the body copy — so no field is owned in two places. Agent-2 writes
+the body copy (description, promotionalText, whatsNew, reviewNotes, ageRating);
+Agent-1 researches name/subtitle/keywords against live search and is the only
+writer of those three. Agent-2 and Agent-3 fix a **JSON** output shape; Agent-1
+answers in prose ending in a tab-separated metadata table, which the metadata
+extractor reads. Every answer is validated against the exact expected shape
+(limits, enums). Supply your own client:
 
 ```python
 import asyncio
@@ -87,13 +92,13 @@ concept = {
     "bundle_id": "com.acme.photo", "sku": "ACME01", "versionString": "1.0.0",
     "copyright": "2026 Acme Inc.", "primaryCategory": "PHOTO_AND_VIDEO", "locale": "en-US",
     "pitch": "a fast photo editor",
-    # For Agent-2; set collects_data False if the app collects nothing:
+    # For Agent-3; set collects_data False if the app collects nothing:
     "privacy": {"collects_data": False, "collected": []},
 }
 
 class MyClient:
     # system_prompt is the agent's guardrail prompt (it identifies the agent and
-    # fixes the JSON output shape); return the model's JSON text. Agent-2 is
+    # fixes the JSON output shape); return the model's JSON text. Agent-3 is
     # called at temperature 0.0.
     async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
         ...
@@ -109,37 +114,17 @@ privacy data-type/purpose names, release/territory/price formats); on a
 JSON-parse or validation failure the output is regenerated with the exact error
 fed back, up to `max_attempts`, then **halts to a human gate — never defaults**.
 
-> Agent-2 skips the model entirely when the input declares no data collection, and
+> Agent-3 skips the model entirely when the input declares no data collection, and
 > the **Field Normalizer makes no network call at all** — copyright, `releaseType`,
 > territories and price are deterministic transforms of `input.json`, validated by
 > the same `normalize_rules` checks that used to police the model's answer.
-
-> **The ASO spur** (`aso=` on `run_manufacture`) is opt-in per call and enabled by
-> default from `.env` (`ASO_ENABLED=1`). Pass `aso=None` — the default when you
-> call `run_manufacture` yourself — and the two ASO nodes are no-op traversals, so
-> the listing and the wall clock are exactly what they were before Agent-4 existed.
-> With an engine, expect ~5-15s for a cold harvest and nothing for a re-run of an
-> unchanged description. `ASO_SEED_LLM` is off by default — turning it on adds one
-> full generation (minutes on a reasoning model) ahead of any App Store request. It never halts: a timeout, a transport failure, an empty
-> harvest or an exhausted writer repair loop all ship Agent-1's own
-> already-validated name/subtitle/keywords instead.
->
-> ```python
-> from asc_pipeline.generation.aso_keywords import AsoEngine
-> out = await run_manufacture(client, concept, aso=AsoEngine(), aso_temperature=0.4)
-> ```
->
-> To see the harvest on its own, without the graph:
-> `python tools/aso_rank.py --desc "your app description" --llm`
-
----
 
 ## 2b. Release, availability and price in `input.json` **[NOW]**
 
 These three blocks are optional. Omit `availability` or `price` and the pipeline
 leaves Apple's current setting untouched — it never invents a territory list or a
-price. See [examples/31-trakvo-expenses.json](examples/31-trakvo-expenses.json), or [examples/](examples/)
-for seven complete inputs covering every combination that changes behaviour.
+price. See [examples/02-atlas-trip-planner.json](examples/02-atlas-trip-planner.json), or [examples/](examples/)
+for fifteen complete inputs covering every combination that changes behaviour.
 
 ```jsonc
 "release": {
@@ -194,7 +179,7 @@ What each drives:
   `Subscription Details` / `- Weekly and yearly plans, plus one-time credit packs`
   / the Apple-required payment, auto-renew and cancel lines / `Terms:` / `Privacy:`.
   One-time-only purchases omit the auto-renew lines. No purchases → no block.
-- **`concept.changelog`** → Agent-1 writes `whatsNew` as one bullet per listed
+- **`concept.changelog`** → Agent-2 writes `whatsNew` as one bullet per listed
   change and nothing else. Empty changelog → empty `whatsNew` (first release).
 - **`promotionalText`** is now always generated (the only listing field you can
   change without shipping a new build), grounded in the input.
@@ -270,7 +255,7 @@ model — and each was verified live against a real app (read back from Apple).
   data-type and purpose names) only for data the app itself collects beyond the
   ad SDK; entries are **unioned** with the standard — purposes merge, and
   linked/tracking flags can only strengthen, never weaken. When present,
-  `data_types` overrides Agent-2's mapping of `privacy.collected` as the
+  `data_types` overrides Agent-3's mapping of `privacy.collected` as the
   app-specific part. The phase runs by default (`deploy.skip_session` defaults to
   false) and needs a captured session; `skip_session: true` is the explicit opt-out.
 - **`review`** — pushed to `appStoreReviewDetail`. Apple **requires a phone number**;
@@ -354,15 +339,15 @@ writes only what differs — so a resume never double-applies.
 
 ```bash
 # 1. SAFE FIRST — no Apple contact at all. Just see the generated listing.
-python -m asc_pipeline run --input examples/30-nyxel-wallpapers.json --dry-run
+python -m asc_pipeline run --input examples/03-quill-notes.json --dry-run
 
 # 2. DEPLOY — validate → manufacture ∥ create-or-find the app → push metadata,
 #    then STOP at the manual submit gate. If the app does not exist yet it is
 #    created here (needs an App Store Connect session — see below).
-python -m asc_pipeline run --input examples/30-nyxel-wallpapers.json
+python -m asc_pipeline run --input examples/03-quill-notes.json
 
 # 3. FULL — deploy AND submit to App Review in one shot, no gate:
-python -m asc_pipeline run --input examples/30-nyxel-wallpapers.json --submit --wait
+python -m asc_pipeline run --input examples/03-quill-notes.json --submit --wait
 ```
 
 `--submit` is the "full" path: after a successful deploy it creates the App Review
@@ -377,9 +362,9 @@ surface; on the CLI the flag *is* the intent).
 > flag that submits to App Review.
 
 Prerequisites (one-time): a filled config (`asc-pipeline setup`, or the dashboard's
-**Configuration** card) with `ASC_ISSUER_ID` and the two `NVIDIA_API_KEYS` (see
-[CONFIGURATION.md](CONFIGURATION.md)). `--dry-run` needs only the NVIDIA keys;
-deploy and submit also use the `.p8` for the ASC API.
+**Configuration** card) — `ASC_ISSUER_ID`, and one `NVIDIA_API_KEY` with
+`NVIDIA_MODEL`. `--dry-run` needs the LLM key and nothing from Apple; deploy and
+submit also use the `.p8` for the ASC API.
 
 The `run` flags, plus the standalone submit for a job left at the gate:
 
@@ -393,9 +378,9 @@ python -m asc_pipeline submit --job <job-id> --wait       # submit a job that de
 The module CLI exposes these subcommands (`python -m asc_pipeline --help`):
 
 ```bash
-python -m asc_pipeline validate-input --input examples/31-trakvo-expenses.json   # check input.json, run nothing
-python -m asc_pipeline run --input examples/31-trakvo-expenses.json              # validate -> manufacture -> deploy
-python -m asc_pipeline run --input examples/31-trakvo-expenses.json --dry-run    # manufacture + shape only, prints the Submission
+python -m asc_pipeline validate-input --input examples/02-atlas-trip-planner.json   # check input.json, run nothing
+python -m asc_pipeline run --input examples/02-atlas-trip-planner.json              # validate -> manufacture -> deploy
+python -m asc_pipeline run --input examples/02-atlas-trip-planner.json --dry-run    # manufacture + shape only, prints the Submission
 python -m asc_pipeline submit --job <job-id> --wait                # create the review submission, then stop UNDER REVIEW (--wait = wait for build processing first)
 python -m asc_pipeline import-console --input <console.json> --out input.json     # convert a console-shaped doc
 ```
@@ -422,7 +407,7 @@ release it **at most once** — ad-hoc-signed Python cannot be granted a durable
   polls your Chrome every 3s until you finish login+2FA, then continues:
 
 ```
-$ python -m asc_pipeline run --input examples/31-trakvo-expenses.json
+$ python -m asc_pipeline run --input examples/02-atlas-trip-planner.json
 
 App 'ds.wifianalyzer.com' has no record yet and will be CREATED, which needs an
 App Store Connect session.
@@ -472,13 +457,13 @@ halt/failure · `5` other error.
 What happens, in order:
 
 1. **Input Validator** — fills fleet defaults for every omitted key (see the `input.json` contract in `raw_input.py`), then hard-blocks on an *explicit* unconfirmed DSA declaration or a subscription missing its Terms/Privacy URL, before any LLM call costs money.
-2. **Manufacture ∥ Provision app (concurrent)** — manufacture runs Agent-1 Content and Agent-2 Privacy plus the deterministic Field Normalizer, each validated and repaired on failure, and continues Agent-1's branch into Agent-4 (ASO keyword harvest, live App Store) and Agent-4a (ASO writer); at the same time `ensure_app` finds the app by `bundle_id` and, if it does not exist, registers the bundle ID (REST) and creates the app on the Iris backend, then reads it back on REST. The two share no data, so provisioning hides under LLM latency — for an existing app it is a single overlapped GET. The resolved app id is seeded into the job so the deploy phase skips its own lookup.
+2. **Manufacture ∥ Provision app (concurrent)** — manufacture runs Agent-1 Content and Agent-3 Privacy plus the deterministic Field Normalizer, each validated and repaired on failure; at the same time `ensure_app` finds the app by `bundle_id` and, if it does not exist, registers the bundle ID (REST) and creates the app on the Iris backend, then reads it back on REST. The two share no data, so provisioning hides under LLM latency — for an existing app it is a single overlapped GET. The resolved app id is seeded into the job so the deploy phase skips its own lookup.
 3. **Deploy shaping** — splits fields across three ASC resources (AppInfoLocalization / AppStoreVersionLocalization / AppStoreVersion); `bundle_id` and SKU pass through untouched.
 4. **Deploy phases** — VALIDATE → PUSH-API (JWT, reconcile; uses the pre-resolved app id) → PUSH-SESSION (Iris), each durable and resumable.
 5. **Stop at the manual Submit gate** — `run` never auto-submits. It prints the `submit` command to run after you review in App Store Connect.
 6. **Submit → UNDER REVIEW** — `--submit` (or the `submit` subcommand) creates the review submission and STOPS with a success banner: the version is now `WAITING_FOR_REVIEW`. Apple's review (approval → live, a few days to ~2-3 weeks) is not waited on; `--wait` only waits for the build to finish processing before submitting.
 
-Live prerequisites: a filled `.env` (issuer id + NVIDIA keys). The app record is
+Live prerequisites: a filled `.env` (issuer id + the NVIDIA key/model). The app record is
 created automatically when it does not exist — that needs an App Store Connect
 session (read from your Chrome, or `APPLE_SESSION_STATE_PATH`) and a non-empty
 `app.name`; without a session, provisioning halts for a human instead of creating.
@@ -605,10 +590,10 @@ deployed.
 **4 — Watch the run.** The Deployment run panel polls `GET /api/runs/{id}` every
 2s and shows the process state, PID, elapsed time, the command, and:
 
-- **A seven-step stage tracker** — Input validated → ASC checked → ASO keywords
+- **A stage tracker** — Input validated → ASC checked → listing manufactured
   harvested → Content manufactured → Submission stored → Deployed → Submitted to
   App Review. Each step lights only when the pipeline's own log line for it
-  appears (`input valid:`, `App Store Connect:`, `agent4_aso: … keywords`,
+  appears (`input valid:`, `App Store Connect:`, `agent1_trending: name=…`,
   `manufacture ok:`, `submission stored:`, `deploy ok:`, `review submission
   created:`), so it reports what the process actually did.
 - **Extracted failure lines** — on a non-zero exit the `HALT` / `BLOCKED` /
@@ -655,7 +640,7 @@ Apps that **already exist** need no session, and neither does `--dry-run`.
 | Endpoint | Does |
 |---|---|
 | `GET /` | the form |
-| `GET /api/config` | health: configured?, ASC creds usable?, session fresh?, ASO on? (no secret values) |
+| `GET /api/config` | health: configured?, ASC creds usable?, session fresh? (no secret values) |
 | `POST /api/config` | `{values}` → write credentials to the config `.env`. **localhost only** (`403` over the network). |
 | `POST /api/session` | `{cookie}` → save an ASC web session from a pasted Cookie header |
 | `POST /api/validate` | `{input}` → `{ok, errors:[{field, message}]}`. Validation only; contacts nothing. |
@@ -696,7 +681,7 @@ without the form.
 | `app.user_access` not applied | Recorded from input but not sent at creation (Apple's create call has no such field); needs a separate roles step to take effect. | [execution/app_provision.py](asc_pipeline/execution/app_provision.py) |
 | `app.name` sent unsanitised as the bundle ID name | Creating a **new** app registers the bundle ID with `app.name` verbatim as the bundleId `name` attribute. Apple restricts that attribute to letters, numbers and spaces, so a name containing `&`, `:`, `-` etc. fails the whole run with `ASC API 409: The attribute 'name' is invalid`. Observed across real runs: `'Cadenzo Tuner & Metronome'` and `'Cadenzo AI Tuner & Metronome'` were both rejected, while `'Trailyn Hike Tracker'` registered `201` — the `&` is the only difference. The app's *store* name is reconciled separately during deploy and is unaffected, so only the bundle-ID label needs stripping. | [execution/app_provision.py:85](asc_pipeline/execution/app_provision.py#L85) |
 | Multi-worker claim/lease **[PLANNED]** | Single worker only. Needs `SELECT … FOR UPDATE SKIP LOCKED` + `worker_id`/`locked_until` lease, plus a rate limiter shared across workers | [execution/jobs.py](asc_pipeline/execution/jobs.py) |
-| `_agent` does not catch `NvidiaError` | If one agent's LLM call fails at transport level, the other two agents' completed work is discarded | [generation/graph.py](asc_pipeline/generation/graph.py) |
+| `_agent` does not catch `NvidiaError` | If one agent's LLM call fails at transport level, the other agent's completed work is discarded | [generation/graph.py](asc_pipeline/generation/graph.py) |
 
 The idempotent reconcile keeps correctness safe under a single worker, but the
 claim/lease work must land before you run more than one.
@@ -709,7 +694,7 @@ claim/lease work must land before you run more than one.
 | `FileNotFoundError` from `validate_runtime()` | `ASC_P8_PATH` wrong | point at the real `AuthKey_*.p8` |
 | `duration must be 1..1200` | `ASC_TOKEN_DURATION` over Apple's max | set ≤ 1200 |
 | JWT rejected by Apple (401) | wrong `ASC_ISSUER_ID`, or key revoked | re-check Issuer ID in ASC → Users and Access → Integrations |
-| `CircuitOpen` | every NVIDIA key rate-limited beyond the wait window | raise `NVIDIA_MAX_WAIT_SECONDS`, or add a key |
+| `CircuitOpen` | the NVIDIA key rate-limited beyond the wait window | raise `NVIDIA_MAX_WAIT_SECONDS` |
 | Deploy slow, many `429`s from Apple | fan-out too wide for your account | lower `ASC_MAX_CONCURRENCY` |
 | Job `FAILED` with an `AscApiError` `5xx` | Apple-side outage outlasted the retries | raise `ASC_MAX_RETRIES`, then resume — the job resumes at the failed phase |
 | `ReconcileError: read-back mismatch` | Apple silently coerced or rejected a value | inspect the reported `(desired, actual)` pair; set `verify=True` on the reconcile call to force a full re-read |

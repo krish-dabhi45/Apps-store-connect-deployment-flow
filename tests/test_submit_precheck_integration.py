@@ -11,7 +11,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from asc_pipeline.console_importer import load_input
 from asc_pipeline.orchestrator import review_submit_blockers
 
-EXAMPLE = str(Path(__file__).resolve().parents[1] / "examples" / "30-nyxel-wallpapers.json")
+# Found by shape, not by name: this file has now broken twice because the
+# examples/ set was swapped under it. Any example with a filled review contact
+# will do — each test below sets the one field it is actually about.
+def _example_with_a_review_contact() -> str:
+    import json
+    for path in sorted((Path(__file__).resolve().parents[1] / "examples").glob("*.json")):
+        review = json.loads(path.read_text()).get("review", {})
+        if all(review.get(k) for k in
+               ("contact_first_name", "contact_last_name", "contact_email")):
+            return str(path)
+    raise RuntimeError("no example carries a complete review contact block")
+
+
+EXAMPLE = _example_with_a_review_contact()
 
 
 def test_real_input_missing_phone_is_blocked():

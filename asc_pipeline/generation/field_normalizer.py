@@ -1,6 +1,6 @@
 """Field Normalizer — deterministic, NOT an LLM call.
 
-This replaces what used to be Agent-3. That agent's own guardrail prompt forbade
+This replaces what used to be an LLM agent. That agent's own guardrail prompt forbade
 it from deciding anything ("only reformat values the input already contains…
 Never guess"), which is the definition of a pure function: every field below is a
 mechanical transform of a value `input.json` already carries. Running it through

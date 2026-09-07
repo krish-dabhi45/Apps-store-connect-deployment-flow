@@ -1,6 +1,6 @@
 """Apple App Privacy taxonomy — the developer-facing data-type and purpose NAMES.
 
-Agent-2 emits Apple's published names (e.g. "Email Address", "App Functionality")
+Agent-3 emits Apple's published names (e.g. "Email Address", "App Functionality")
 plus linkedToIdentity / usedForTracking booleans. The deploy session phase maps
 these names to the live Iris catalog token ids (appDataUsageCategories /
 appDataUsagePurposes) when it pushes — the token catalog is fetched live, so it
@@ -95,7 +95,7 @@ assert set(PURPOSE_IDS) == set(PURPOSE_NAMES), "PURPOSE_IDS out of sync with PUR
 #   Performance Data   — Third-Party Advertising + Analytics, not linked, not used for tracking
 # which renders in App Store Connect as: Identifiers (Device ID, tracking),
 # Usage Data (Advertising Data, tracking), Diagnostics (Performance Data).
-# Same camelCase shape Agent-2 emits and usage_records() expands.
+# Same camelCase shape Agent-3 emits and usage_records() expands.
 STANDARD_PRIVACY_USAGES: list[dict] = [
     {"dataType": "Device ID", "linkedToIdentity": False, "usedForTracking": True,
      "purposes": ["Analytics", "Third-Party Advertising"]},
@@ -124,7 +124,7 @@ def with_standard(usages: list[dict] | None) -> list[dict]:
 
 
 def usage_records(usages: list[dict]) -> list[tuple[str | None, str | None, str | None]]:
-    """Expand Agent-2/input data usages into the (category_id, purpose_id,
+    """Expand Agent-3/input data usages into the (category_id, purpose_id,
     protection_id) triples to POST as appDataUsages — one record per
     (purpose x dataProtection) per data type, exactly like fastlane's
     upload_app_privacy_details_to_app_store.

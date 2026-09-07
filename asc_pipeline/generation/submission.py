@@ -56,12 +56,12 @@ class Submission(BaseModel):
     copyright: str        # e.g. "2026 Acme Inc." — semantic.check_copyright_date applies
     primaryCategory: str  # value from the appCategories catalog (a live resource, not a static enum)
     listings: list[LocalizedListing] = Field(min_length=1)
-    reviewNotes: str = ""             # Agent-1 output; goes to app review details
-    ageRating: dict = Field(default_factory=dict)   # Agent-1 output; ageRatingDeclarations
-    # Agent-2 output: name-based data usages {dataType, linkedToIdentity, usedForTracking, purposes[]}.
+    reviewNotes: str = ""             # Agent-2 output; goes to app review details
+    ageRating: dict = Field(default_factory=dict)   # Agent-2 output; ageRatingDeclarations
+    # Agent-3 output: name-based data usages {dataType, linkedToIdentity, usedForTracking, purposes[]}.
     # Mapped to live Iris catalog tokens and pushed in the deploy session phase.
     privacyUsages: list[dict] = Field(default_factory=list)
-    # Agent-3 (normalizer) output.
+    # Field Normalizer output.
     releaseType: str = "MANUAL"
     scheduledReleaseDate: str | None = None
     territories: list[str] | str | None = None

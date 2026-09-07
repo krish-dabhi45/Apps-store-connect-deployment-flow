@@ -34,8 +34,8 @@ class YamlParseError(ValueError):
 def _clean(value, key: str | None = None):
     """Strip model artifacts from every string in the parsed structure.
 
-    Runs on the way out of `parse_json`, so it covers every agent — Agent-1,
-    the ASO writer, the privacy mapper — instead of each validator re-doing it.
+    Runs on the way out of `parse_json`, so it covers every agent that answers
+    in JSON — Agent-2 and the privacy mapper — instead of each validator re-doing it.
     The rules themselves live in validators/semantic.scrub, because the pre-push
     Output Validator has to assert the same thing (semantic.check_llm_noise) on
     values that were composed after parse time. One definition, both call sites.

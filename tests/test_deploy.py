@@ -1,6 +1,7 @@
 """Offline tests for the durable job store + phase state machine (sqlite, no network)."""
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -558,3 +559,65 @@ if __name__ == "__main__":
         fn()
         print("PASS", fn.__name__)
     print(f"\n{len(fns)} passed")
+
+
+# ---------------------------------------------------------------------------
+# Display-name 409 ladder: the store name Apple 409s as a global duplicate falls
+# through to the manufactured fallback, then to the reserved brand (which Apple
+# already accepted at app creation, so it can never 409).
+# ---------------------------------------------------------------------------
+def _dup_409():
+    return AscApiError(409, json.dumps({"errors": [{
+        "code": "ENTITY_ERROR.ATTRIBUTE.INVALID.DUPLICATE.DIFFERENT_ACCOUNT",
+        "detail": "The app name you entered is already being used."}]}))
+
+
+class _NameLadderAsc(_FakeAsc):
+    """appInfoLocalization reconcile 409s DUPLICATE for any name in `taken`;
+    records the name that finally stuck."""
+    def __init__(self, taken, err=_dup_409):
+        super().__init__()
+        self._taken, self._err = set(taken), err
+        self.applied_name = None
+
+    async def app_info_localizations(self, info_id):
+        return {"en-US": ("loc-1", {"name": "Cleeno Storage Cleaner"})}   # reserved brand, live
+
+    async def reconcile(self, rtype, rid, *a, **kw):
+        if rtype == "appInfoLocalizations":
+            name = a[0]["name"]
+            if name in self._taken:
+                raise self._err()
+            self.applied_name = name
+            return "ok"
+        return "skipped"
+
+
+_NAME_PLAN = {**_VER_PLAN,
+              "app_info_localizations": {"en-US": {"name": "Photo Cleaner", "subtitle": "s"}},
+              "app_name_fallbacks": {"en-US": ["Cleeno Duplicate Finder"]}}
+
+
+def test_is_name_duplicate_reads_the_apple_code():
+    assert _dup_409().is_name_duplicate()
+    assert not AscApiError(409, json.dumps({"errors": [{"code": "ENTITY_ERROR.RELATIONSHIP.INVALID"}]})).is_name_duplicate()
+    assert not AscApiError(400, "").is_name_duplicate()
+
+
+def test_duplicate_name_falls_back_to_the_manufactured_alt():
+    c = _run_push(_NameLadderAsc(taken={"Photo Cleaner"}), _NAME_PLAN)
+    assert c.applied_name == "Cleeno Duplicate Finder"
+
+
+def test_duplicate_name_and_alt_fall_back_to_the_reserved_brand():
+    c = _run_push(_NameLadderAsc(taken={"Photo Cleaner", "Cleeno Duplicate Finder"}), _NAME_PLAN)
+    assert c.applied_name == "Cleeno Storage Cleaner"   # the live name, guaranteed unique
+
+
+def test_a_non_duplicate_conflict_still_propagates():
+    other = lambda: AscApiError(409, json.dumps({"errors": [{"code": "STATE_ERROR"}]}))
+    try:
+        _run_push(_NameLadderAsc(taken={"Photo Cleaner"}, err=other), _NAME_PLAN)
+        assert False, "a non-duplicate 409 must not be swallowed by the name ladder"
+    except AscApiError as e:
+        assert e.status == 409 and not e.is_name_duplicate()

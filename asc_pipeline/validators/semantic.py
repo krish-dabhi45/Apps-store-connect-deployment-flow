@@ -186,7 +186,7 @@ def check_llm_noise(field: str, text: str) -> list[Finding]:
 
 
 # ---------------------------------------------------------------------------
-# Word machinery — shared by the ASO writer, Agent-1 and the Output Validator.
+# Word machinery — shared by Agent-1, Agent-2 and the Output Validator.
 # ---------------------------------------------------------------------------
 
 # Words that carry no search intent. A shared field can hold "the" or "your"
@@ -293,4 +293,49 @@ def check_budget_use(field: str, text: str, minimum: int, cap: int,
         return [Finding(field, "budget_underused",
                         f"only {n} of {cap} {unit} used (write at least {minimum}) — "
                         f"unused budget is search surface the app forfeits")]
+    return []
+
+
+# ---------------------------------------------------------------------------
+# Banned filler — the vague marketing vocabulary Agent-2's prompt forbids.
+#
+# Prompt-only enforcement is probabilistic, exactly like the character caps: the
+# model is told not to write "seamless" and writes it anyway. This makes the ban
+# decidable. Not auto-stripped, because deleting an adjective mid-sentence
+# ("a seamless export" -> "a export") breaks the copy — only the model can
+# rewrite the sentence, so this returns a Finding and the repair loop asks it to.
+# ---------------------------------------------------------------------------
+
+BANNED_FILLER = (
+    "seamless seamlessly effortless effortlessly elevate unleash unlock empower "
+    "revolutionary revolutionize robust powerful intuitive").split()
+# Matched at ROOT level (semantic.root), so the inflections come free:
+# "unlocked"/"unlocks" -> "unlock", "intuitively" -> "intuitive". "power" and
+# "powered" root to "power", not "powerful", so a real feature word survives.
+_BANNED_ROOTS = frozenset(root(w) for w in BANNED_FILLER)
+# Root matching is blunt in exactly one place: "elevation" roots to "elevat",
+# the same as the marketing verb "elevate". For a running, hiking or cycling app
+# elevation is a measurement — "1,240 m of elevation gain" — and rejecting it
+# cost a live run three repair rounds and about twelve minutes before it halted,
+# because the model has no other word for the thing. The verb forms stay banned:
+# "elevate", "elevated", "elevating" are the marketing use.
+_CONCRETE_DESPITE_ROOT = frozenset(("elevation", "elevations"))
+# The hyphenated ones cannot go through `words`, which splits on the hyphen and
+# would leave "game" and "edge" as the only tokens to match — both legitimate.
+_BANNED_PHRASES = re.compile(r"game[\s-]?chang\w*|cutting[\s-]?edge|state[\s-]?of[\s-]?the[\s-]?art",
+                             re.IGNORECASE)
+
+
+def check_banned_words(field: str, text: str) -> list[Finding]:
+    """Vague marketing filler ("seamless", "game-changer") reads as machine-written
+    to a reviewer and says nothing about the app. Rejects, never edits."""
+    if not text:
+        return []
+    hits = sorted({w for w in words(text)
+                   if root(w) in _BANNED_ROOTS and w not in _CONCRETE_DESPITE_ROOT})
+    hits += sorted({m.group(0).lower() for m in _BANNED_PHRASES.finditer(text)})
+    if hits:
+        return [Finding(field, "banned_filler",
+                        f"banned vague/filler wording: {', '.join(hits)} — rewrite the "
+                        f"sentence with a concrete detail from the input instead")]
     return []

@@ -5,17 +5,30 @@
 
 :root {
   /* Synthex light palette (default) */
-  --bg: linear-gradient(135deg, #B8CDD8 0%, #D5DFD8 35%, #DFF3EB 70%, #E8ECE4 100%);
-  --bg-fallback: #CDDAD8;
-  --sidebar-bg: rgba(255,255,255,0.42);
-  --surface: rgba(255,255,255,0.52);
-  --surface-hover: rgba(255,255,255,0.65);
-  --border: rgba(27,64,91,0.07);
-  --border-hover: rgba(27,64,91,0.14);
+  /* Official Synthex brand gradient: #1B405B navy → #DFF3EB pale mint, vertical.
+     A soft white bloom on top-right matches the sheen in the reference shot. */
+  --bg:
+    radial-gradient(48vw 34vw at 82% 0%, rgba(255,255,255,0.32) 0%, transparent 65%),
+    linear-gradient(180deg, #1B405B 0%, #DFF3EB 100%);
+  --bg-fallback: #8FA9B4;
+  --sidebar-bg: rgba(255,255,255,0.55);
+  --surface: rgba(255,255,255,0.50);
+  --surface-hover: rgba(255,255,255,0.64);
+  --border: rgba(22,49,68,0.10);
+  --border-hover: rgba(22,49,68,0.18);
+  /* No rims anywhere. A glass pane reads from three things only: a light
+     sheen raking across the fill, the blur behind it, and the shadow it
+     casts. --glass-fill is that sheen — bright top-left, thin in the belly,
+     picking up again at the bottom edge. */
+  --glass-fill: linear-gradient(140deg,
+    rgba(255,255,255,0.74) 0%,
+    rgba(255,255,255,0.48) 48%,
+    rgba(255,255,255,0.60) 100%);
+  --glass-shadow: 0 24px 64px -24px rgba(22,49,68,0.45);
   --input-bg: rgba(255,255,255,0.55);
-  --text: #1B405B;
-  --text-sec: #4A6A82;
-  --text-muted: #8BA3B8;
+  --text: #163144;
+  --text-sec: #38596F;
+  --text-muted: #56748C;
   --primary: #1B405B;
   --primary-hover: #254e6e;
   --primary-10: rgba(27,64,91,0.08);
@@ -49,17 +62,24 @@
 
 /* ── Dark Mode ── */
 :root[data-theme="dark"] {
-  --bg: linear-gradient(135deg, #0C1820 0%, #122230 35%, #0F1F28 70%, #111C24 100%);
+  --bg:
+    radial-gradient(48vw 34vw at 82% 0%, rgba(124,184,212,0.20) 0%, transparent 65%),
+    linear-gradient(180deg, #0C1B26 0%, #163144 55%, #1E4A46 100%);
   --bg-fallback: #0F1923;
   --sidebar-bg: rgba(15,25,35,0.60);
   --surface: rgba(25,40,55,0.50);
   --surface-hover: rgba(30,50,70,0.60);
   --border: rgba(255,255,255,0.06);
   --border-hover: rgba(255,255,255,0.12);
+  --glass-fill: linear-gradient(140deg,
+    rgba(255,255,255,0.13) 0%,
+    rgba(255,255,255,0.04) 48%,
+    rgba(255,255,255,0.09) 100%);
+  --glass-shadow: 0 24px 64px -24px rgba(0,0,0,0.55);
   --input-bg: rgba(255,255,255,0.05);
   --text: #DFF3EB;
-  --text-sec: #8BA3B8;
-  --text-muted: #567080;
+  --text-sec: #AFC7D6;
+  --text-muted: #8AA6B6;
   --primary: #7CB8D4;
   --primary-hover: #9CCCE4;
   --primary-10: rgba(124,184,212,0.10);
@@ -554,6 +574,13 @@ input[type="checkbox"], input[type="radio"] {
 .rows { display: flex; flex-direction: column; gap: 8px; }
 .rows .row { display: flex; gap: 8px; align-items: flex-start; }
 .rows .row input, .rows .row select, .rows .row textarea { flex: 1; }
+/* A subscription row carries six fields, not four: Apple needs the customer-facing
+   description and the App Review screenshot, or it holds the product at
+   MISSING_METADATA. Wrap to a second line rather than squeezing six inputs — the
+   screenshot path is long and unreadable at one-sixth width. */
+#list-subs .row { flex-wrap: wrap; }
+#list-subs .row .p-desc { flex: 1 1 260px; }
+#list-subs .row .p-shot { flex: 1 1 100%; }
 .rows .row .del {
   background: var(--err-10);
   border: 1px solid rgba(193,66,75,0.15);
@@ -970,8 +997,8 @@ pre {
   position: fixed;
   inset: 0;
   background: var(--overlay);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px) saturate(160%) brightness(1.08);
+  -webkit-backdrop-filter: blur(12px) saturate(160%) brightness(1.08);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1074,6 +1101,135 @@ pre {
 /* ═══════════════════════════════════════════
    Responsive
    ═══════════════════════════════════════════ */
+/* ═══════════════════════════════════════════
+   Synthex glass pass
+   Ambient orbs give the backdrop blur something to
+   diffuse; every panel gets the same recipe:
+   blur + saturate, white edge, inner top light,
+   soft floated shadow.
+   ═══════════════════════════════════════════ */
+.sidebar-inner,
+.topbar-inner,
+details,
+#run-panel,
+.banner,
+.mobile-toggle,
+.actions {
+  background: var(--glass-fill);
+  backdrop-filter: blur(28px) saturate(190%) brightness(1.12);
+  -webkit-backdrop-filter: blur(28px) saturate(190%) brightness(1.12);
+  border: none;
+  box-shadow: var(--glass-shadow);
+}
+.modal {
+  border: none;
+  backdrop-filter: blur(28px) saturate(190%) brightness(1.12);
+  -webkit-backdrop-filter: blur(28px) saturate(190%) brightness(1.12);
+}
+details[open] > summary,
+.sidebar-foot,
+.modal-head {
+  border-bottom-color: rgba(255,255,255,0.22);
+}
+.sidebar-foot { border-top-color: rgba(255,255,255,0.22); }
+details:hover,
+details[open] {
+  box-shadow: 0 28px 72px -24px rgba(22,49,68,0.50);
+}
+:root[data-theme="dark"] details:hover,
+:root[data-theme="dark"] details[open] {
+  box-shadow: 0 28px 72px -24px rgba(0,0,0,0.60);
+}
+/* Status banners keep their tint — the glass fill must not swallow it. */
+.banner.ok  { background: var(--ok-10);  box-shadow: inset 0 0 0 2px var(--ok); }
+.banner.err { background: var(--err-10); box-shadow: inset 0 0 0 2px var(--err); }
+.card-item,
+.changes,
+.cmd,
+pre {
+  border: none;
+  background: var(--glass-fill);
+  backdrop-filter: blur(12px) saturate(160%) brightness(1.08);
+  -webkit-backdrop-filter: blur(12px) saturate(160%) brightness(1.08);
+}
+.card-item:hover:not(:disabled) {
+  box-shadow: 0 10px 28px -12px rgba(22,49,68,0.40);
+}
+/* Fields: no rims either — a recessed well, lit from the top edge. */
+input, select, textarea {
+  border: none;
+  box-shadow:
+    inset 0 1px 2px rgba(22,49,68,0.10),
+    inset 0 1px 0 rgba(255,255,255,0.45);
+}
+:root[data-theme="dark"] input,
+:root[data-theme="dark"] select,
+:root[data-theme="dark"] textarea {
+  box-shadow:
+    inset 0 1px 3px rgba(0,0,0,0.35),
+    inset 0 1px 0 rgba(255,255,255,0.05);
+}
+/* Focus and error must stay unmistakable without a border to color. */
+input:focus, select:focus, textarea:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--primary);
+}
+input.invalid, select.invalid, textarea.invalid {
+  box-shadow: 0 0 0 2px var(--err);
+}
+
+/* Synthex type voice: airy headings, tight tracking */
+.topbar-left h1 { font-weight: 550; letter-spacing: -0.02em; }
+summary { font-weight: 500; letter-spacing: -0.01em; }
+.run-header h2 { font-weight: 550; letter-spacing: -0.015em; }
+
+/* nav items become soft glass pills like the reference chips */
+.nav-item { border-radius: var(--r-full); border: none; }
+.nav-item.active {
+  background: rgba(255,255,255,0.70);
+  box-shadow: 0 6px 18px -8px rgba(22,49,68,0.40);
+}
+:root[data-theme="dark"] .nav-item.active {
+  background: rgba(255,255,255,0.10);
+  box-shadow: 0 6px 18px -8px rgba(0,0,0,0.50);
+}
+
+/* Every remaining chip, pill and button: filled, never outlined. */
+.theme-btn,
+.btnrow button,
+button.add,
+.s-pick,
+.rows .row .del,
+.actions button,
+.stage-node,
+#run-errors,
+#run-listing,
+.modal-body .mono,
+code {
+  border: none;
+}
+button.add, .s-pick { background: rgba(255,255,255,0.55); color: var(--primary); }
+button.add:hover, .s-pick:hover { background: rgba(255,255,255,0.78); }
+:root[data-theme="dark"] button.add,
+:root[data-theme="dark"] .s-pick { background: rgba(255,255,255,0.10); }
+:root[data-theme="dark"] button.add:hover,
+:root[data-theme="dark"] .s-pick:hover { background: rgba(255,255,255,0.16); }
+.theme-btn, .btnrow button, .actions button { background: rgba(255,255,255,0.50); }
+.theme-btn:hover, .btnrow button:hover, .actions button:hover { background: rgba(255,255,255,0.75); }
+:root[data-theme="dark"] .theme-btn,
+:root[data-theme="dark"] .btnrow button,
+:root[data-theme="dark"] .actions button { background: rgba(255,255,255,0.08); }
+:root[data-theme="dark"] .theme-btn:hover,
+:root[data-theme="dark"] .btnrow button:hover,
+:root[data-theme="dark"] .actions button:hover { background: rgba(255,255,255,0.14); }
+.actions button.primary,
+.modal-foot button { background: var(--primary); color: #fff; }
+.actions button.primary:hover { background: var(--primary-hover); }
+/* Stage nodes keep their status ring — that ring is state, not decoration. */
+.stage-step.pending .stage-node { box-shadow: inset 0 0 0 2px var(--border-hover); }
+.stage-step.done .stage-node    { box-shadow: inset 0 0 0 2px var(--ok), 0 0 12px var(--ok-glow); }
+.stage-step.running .stage-node { box-shadow: inset 0 0 0 2px var(--warn), 0 0 16px var(--warn-glow); }
+
 @media (max-width: 768px) {
   .sidebar {
     transform: translateX(-100%);

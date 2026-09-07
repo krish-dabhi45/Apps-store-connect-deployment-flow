@@ -28,12 +28,13 @@ BOOLEAN_KEYS = (
 
 
 def default_age_rating() -> dict:
-    """All content keys NONE, all booleans false EXCEPT `advertising` — every
-    fleet app embeds the ad SDK and displays third-party ads, so advertising
-    defaults true; the rest are false for a typical utility/productivity app
-    with none of the flagged content."""
-    return {**{k: "NONE" for k in CONTENT_KEYS},
-            **{k: False for k in BOOLEAN_KEYS}, "advertising": True}
+    """All content keys NONE, all booleans false — the declaration for an app
+    whose input states none of the flagged content or capabilities.
+
+    `advertising` is false here like every other boolean: Agent-2's prompt now
+    flips a boolean ONLY when the input explicitly states the capability, so a
+    default that pre-declares ads would contradict the agent it models."""
+    return {**{k: "NONE" for k in CONTENT_KEYS}, **{k: False for k in BOOLEAN_KEYS}}
 
 
 def validate_age_rating(field: str, obj) -> list[Finding]:

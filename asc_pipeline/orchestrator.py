@@ -15,7 +15,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import Config
+from .config import NVIDIA_DEFAULT_URL, Config, endpoint_problem
 from .execution.app_provision import ensure_app
 from .execution.asc_client import AscClient, review_details_blockers
 from .execution.auth import chrome_session
@@ -27,7 +27,6 @@ from .execution.phase_runner import Handler, Phase
 from .execution.phase_runner import run as run_phases
 from .execution.plan import _review_details, to_deploy_plan
 from .execution.poller import wait_for_build_valid
-from .generation.aso_keywords import AsoEngine
 from .generation.graph import LLMClient, run_manufacture
 from .generation.llm.nvidia_client import NvidiaClient, NvidiaError
 from .generation.llm.pool import KeyPool
@@ -50,47 +49,43 @@ def session_state_path(cfg: Config) -> str:
     return cfg.apple_session_state_path or DEFAULT_SESSION_STATE_PATH
 
 
-def build_key_pool(cfg: Config) -> KeyPool:
+def build_nvidia_key_pool(cfg: Config) -> KeyPool:
+    """The one key pool. It meters the per-minute rate, cools a 429'd key and
+    opens the breaker for every agent, because every agent is on NVIDIA."""
     return KeyPool(
-        cfg.nvidia_keys_plain(), rpm=cfg.nvidia_rpm, max_inflight=cfg.nvidia_max_inflight,
+        [cfg.nvidia_key_plain()], rpm=cfg.nvidia_rpm, max_inflight=cfg.nvidia_max_inflight,
         cooldown_default=cfg.nvidia_cooldown_seconds, max_wait=cfg.nvidia_max_wait_seconds,
         breaker_threshold=cfg.nvidia_breaker_threshold,
     )
 
 
-def build_llm_client(cfg: Config, pool: KeyPool | None = None, model: str | None = None,
-                     temperature: float | None = None) -> NvidiaClient:
-    return NvidiaClient(pool or build_key_pool(cfg), cfg.nvidia_base_url,
-                        model or cfg.nvidia_model,
-                        temperature=cfg.llm_temperature_content if temperature is None
-                        else temperature,
+def build_nvidia_client(cfg: Config, pool: KeyPool | None = None) -> NvidiaClient:
+    """Every agent. NVIDIA_MODEL is the model decision; the per-agent temperature
+    is passed by the graph at call time.
+
+    Raised, not warned, on a missing key: both agents are on manufacture's
+    critical path, so a run without this key halts at the first call anyway —
+    failing here names the .env key instead of surfacing as a 401 minutes in.
+    """
+    if not cfg.nvidia_key_plain():
+        raise RuntimeError("NVIDIA_API_KEY is empty — every agent runs on NVIDIA. "
+                           "Set it in ~/.asc-pipeline/.env.")
+    bad = endpoint_problem(cfg.nvidia_base_url, "NVIDIA_BASE_URL", NVIDIA_DEFAULT_URL)
+    if bad:
+        raise RuntimeError(bad)
+    return NvidiaClient(pool or build_nvidia_key_pool(cfg), cfg.nvidia_base_url,
+                        cfg.nvidia_model,
+                        temperature=cfg.llm_temperature_content,
                         request_timeout=cfg.llm_request_timeout,
                         max_tokens=cfg.llm_max_tokens,
                         retry_backoff_seconds=cfg.llm_retry_backoff_seconds,
                         retry_backoff_cap_seconds=cfg.llm_retry_backoff_cap_seconds)
 
 
-def build_manufacture_clients(cfg: Config) -> tuple[NvidiaClient, NvidiaClient]:
-    """(content client, ASO writer client).
-
-    The SAME object unless ASO_WRITER_MODEL names a different model, and always the
-    same KeyPool — two pools over one set of keys would each believe they own the
-    full RPM budget and rate-limit each other into 429s.
-    """
-    pool = build_key_pool(cfg)
-    content = build_llm_client(cfg, pool)
-    if not cfg.aso_writer_model or cfg.aso_writer_model == cfg.nvidia_model:
-        return content, content
-    log.info("Agent-4a ASO writer on %s (Agent-1/2 on %s)",
-             cfg.aso_writer_model, cfg.nvidia_model)
-    return content, build_llm_client(cfg, pool, model=cfg.aso_writer_model,
-                                     temperature=cfg.llm_temperature_aso)
-
-
 async def close_llm(*clients) -> None:
-    """Close each distinct client once. build_manufacture_clients returns the same
-    object twice unless ASO_WRITER_MODEL is set, and closing a shared httpx client
-    while a sibling agent is still streaming tears that stream down."""
+    """Close each distinct client once, tolerating None. Every agent shares one
+    client, and closing a shared httpx client while a sibling agent is still
+    waiting on its response tears that request down."""
     seen = set()
     for c in clients:
         if c is not None and id(c) not in seen:
@@ -290,48 +285,33 @@ async def _capture_session_via_paste(cfg: Config, out: str) -> IrisClient | None
 
 
 async def ensure_app_stage(asc: AscClient, iris: IrisClient | None,
-                           pi: PipelineInput) -> str:
-    """Verify the app exists (create it via Iris if not) and return its id. Meant
-    to run concurrently with manufacture_stage — it consumes only validated input."""
+                           pi: PipelineInput,
+                           name_from_agent1=None) -> str:
+    """Verify the app exists (create it via Iris if not) and return its id.
+
+    Runs concurrently with manufacture_stage. `name_from_agent1` is awaited only
+    when a record actually has to be created — an existing app is found by one
+    GET and never waits, so the overlap with manufacture is unchanged for every
+    run after the first."""
     return await ensure_app(
         asc, iris,
-        bundle_id=pi.app.bundle_id, name=pi.app.name, sku=pi.app.sku,
-        primary_locale=pi.app.primary_locale, platform=pi.app.platform,
+        bundle_id=pi.app.bundle_id, name=pi.app.name, name_from_agent1=name_from_agent1,
+        sku=pi.app.sku, primary_locale=pi.app.primary_locale, platform=pi.app.platform,
         version_string=pi.app.version_string)
 
 
-def build_aso_engine(cfg) -> AsoEngine | None:
-    """The Agent-4 engine, or None when ASO_ENABLED=0. Returning None (rather than
-    a disabled engine) is what makes the ASO spur two no-op node traversals, so an
-    opted-out run has byte-for-byte the pre-Agent-4 behaviour and wall clock."""
-    if not cfg.aso_enabled:
-        return None
-    return AsoEngine(
-        concurrency=cfg.aso_concurrency,
-        timeout_seconds=cfg.aso_timeout_seconds,
-        cap=cfg.aso_cap,
-        apps_per_seed=cfg.aso_apps_per_seed,
-        anchors=cfg.aso_anchors,
-        subtitle_apps=cfg.aso_subtitle_apps,
-        seed_llm=cfg.aso_seed_llm,
-        cache_dir=cfg.aso_cache_dir,
-        cache_ttl_seconds=cfg.aso_cache_ttl_hours * 3600,
-    )
-
-
 async def manufacture_stage(client: LLMClient, pi: PipelineInput, max_attempts: int,
+                            content_temperature: float | None = None,
                             privacy_temperature: float = 0.0,
-                            aso: AsoEngine | None = None,
-                            aso_temperature: float | None = None,
-                            aso_client: LLMClient | None = None) -> dict:
+                            name_ready=None) -> dict:
     # Copyright formatting lives in generation/field_normalizer.py, inside the graph —
     # doing it here as well meant the same field was built twice, two ways.
     concept = to_concept(pi)
     try:
         out = await run_manufacture(client, concept, max_attempts=max_attempts,
+                                    content_temperature=content_temperature,
                                     privacy_temperature=privacy_temperature,
-                                    aso=aso, aso_temperature=aso_temperature,
-                                    aso_client=aso_client)
+                                    name_ready=name_ready)
     except NvidiaError as e:
         # A hard LLM failure (5xx exhausted, key pool exhausted, malformed stream)
         # escapes the graph as NvidiaError. Convert it to the same human-gated
@@ -488,6 +468,12 @@ async def _ensure_build_attached(client, app_id: str, version_id: str, version_s
             f"(not VALID) — upload a new build via Xcode/Transporter, then re-run submit")
 
 
+def _count(items: list[str], noun: str) -> str:
+    """"1 subscription is" / "2 subscriptions are" — the sentence has to read
+    correctly either way, because a blocker nobody reads is a blocker nobody fixes."""
+    return f"1 {noun} is" if len(items) == 1 else f"{len(items)} {noun}s are"
+
+
 async def _subscription_blockers(client, app_id: str, plan: dict) -> list[str]:
     """Apple's own state for every subscription in the plan, as reasons. Reads
     `state` rather than re-deriving Apple's completeness rules here."""
@@ -499,19 +485,28 @@ async def _subscription_blockers(client, app_id: str, plan: dict) -> list[str]:
     if not group_id:
         return [f"subscription group {prods.get('subscription_group')!r} does not exist "
                 f"in App Store Connect — re-run deploy so PUSH_API creates it"]
-    out: list[str] = []
+    # Grouped by CAUSE, not by product: three subscriptions missing the same two
+    # fields is ONE thing to fix, and repeating a 40-word instruction once per
+    # product buries the other blockers under it.
+    absent: list[str] = []
+    incomplete: list[str] = []
     for p in subs:
         sub_id = await client.find_subscription(group_id, p["product_id"])
         if not sub_id:
-            out.append(f"subscription {p['product_id']} does not exist — re-run deploy")
+            absent.append(p["product_id"])
             continue
-        state = await client.subscription_state(sub_id)
-        if state == "MISSING_METADATA":
-            out.append(
-                f"subscription {p['product_id']} is MISSING_METADATA — it cannot be "
-                f"added to the review submission. Fix: set "
-                f"products.subscriptions[].description and .review_screenshot (the "
-                f"premium/paywall page, min 640x920 px) in the input, then re-run deploy")
+        if await client.subscription_state(sub_id) == "MISSING_METADATA":
+            incomplete.append(p["product_id"])
+    out: list[str] = []
+    if absent:
+        out.append(f"{_count(absent, 'subscription')} do not exist in App Store Connect "
+                   f"({', '.join(absent)}) — re-run deploy so PUSH_API creates them")
+    if incomplete:
+        out.append(f"{_count(incomplete, 'subscription')} still MISSING_METADATA in App "
+                   f"Store Connect ({', '.join(incomplete)}), so Apple will not offer them "
+                   f"for review. Fix: set products.subscriptions[].description and "
+                   f".review_screenshot (the paywall page, min 640x920 px) for each, then "
+                   f"re-run deploy")
     return out
 
 

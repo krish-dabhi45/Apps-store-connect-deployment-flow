@@ -1,129 +1,101 @@
 {
- "app": {
-  "bundle_id": "mv.caloriestracker.app",
-  "primary_category": "HEALTH_AND_FITNESS",
-  "version_string": "1.0.0",
-  "copyright": "2026 Beetonz Infotech",
-  "primary_locale": "en-US",
-  "platform": "IOS",
-  "name": "Food Calories Tracker",
-  "user_access": "FULL"
- },
- "concept": {
-  "pitch": "A calorie, protein, and water tracker that turns your phone camera into a food logger. Point the built-in AI at your plate to detect food, estimate portions, and log the nutrition automatically, or scan a barcode, search a database of thousands of foods, or type a custom entry. A personalized onboarding sets daily calorie, protein, and water targets from your goal, body profile, and any weight-loss medication, and the dashboard tracks progress against them all day with quick-add water and a per-meal food log. Charts show protein trends, a weight timeline, and logging streaks, and a calendar view lets you review or backfill any past day. Free with a 2-item daily logging limit and ads; Pro removes the limit and ads and unlocks full history.",
-  "features": [
-   "AI camera meal scanner that detects food, estimates portions, and calculates nutrition from a photo",
-   "barcode scanner and searchable database of thousands of foods with per-100g macros",
-   "custom manual food entry for items not in the database",
-   "daily dashboard tracking calories, protein, and water against personalized goals",
-   "one-tap +250ml water logging and per-meal food log with photos",
-   "personalized onboarding that sets daily targets from goal, body profile, and medication",
-   "progress analytics: protein trend chart, weight tracker graph, and logging streaks",
-   "calendar and swipeable date history to review or backfill past days",
-   "adjustable daily targets for calories, protein, and water"
-  ],
-  "audience": "people tracking calories, protein, and water to lose weight, build muscle, or maintain health",
-  "tone": "clear, friendly",
-  "changelog": []
- },
- "legal": {
-  "uses_non_exempt_encryption": false,
-  "content_rights_declaration": "DOES_NOT_USE_THIRD_PARTY_CONTENT",
-  "dsa_trader_status_confirmed": true
- },
- "urls": {
-  "marketing_url": "https://beetonz.com/apps/caloriestracker",
-  "support_url": "https://beetonz.com/apps/caloriestracker/support",
-  "privacy_policy_url": "https://mittalvagadiyapolicy.blogspot.com/2026/06/privacy-policy.html",
-  "privacy_choices_url": "https://mittalvagadiyapolicy.blogspot.com/2026/06/privacy-policy.html"
- },
- "privacy": {
-  "collects_data": false,
-  "collected": []
- },
- "review": {
-  "contact_first_name": "Mittal",
-  "contact_last_name": "Vagadiya",
-  "contact_email": "mittalvagadiyaios@gmail.com",
-  "contact_phone": "+919638919532",
-  "demo_account_required": false
- },
- "release": {
-  "release_type": "MANUAL"
- },
- "availability": {
-  "all_territories": true,
-  "territories": []
- },
- "price": {
-  "base_territory": "IND",
-  "amount": "0.00",
-  "currency": "INR"
- },
- "monetization": {
-  "subscription_plans": [
-   "Monthly",
-   "Yearly"
-  ],
-  "one_time_purchases": [],
-  "terms_url": "https://beetonz.com/apps/caloriestracker/terms",
-  "privacy_url": "https://beetonz.com/privacy"
- },
- "products": {
-  "base_territory": "IND",
-  "subscription_group": "CaloriesTracker Pro",
-  "subscription_group_name": "Food Calories Tracker Pro",
-  "subscriptions": [
-   {
-    "name": "Pro Monthly",
-    "product_id": "mv.caloriestracker.pro.monthly",
-    "period": "ONE_MONTH",
-    "price": "49.00",
-    "display_name": "Pro Monthly",
-    "description": "Unlimited logging, no ads, full history.",
-    "review_screenshot": "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/premium.jpg"
-   },
-   {
-    "name": "Pro Yearly",
-    "product_id": "mv.caloriestracker.pro.yearly",
-    "period": "ONE_YEAR",
-    "price": "299.00",
-    "display_name": "Pro Yearly",
-    "description": "Unlimited logging, no ads, full history.",
-    "review_screenshot": "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/premium.jpg"
-   }
-  ]
- },
- "media": {
-  "screenshots": [
-   {
-    "display_type": "APP_IPHONE_65",
-    "files": [
-     "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/1.jpg",
-     "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/2.jpg",
-     "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/3.jpg",
-     "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/4.jpg",
-     "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/5.jpg",
-     "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/6.jpg",
-     "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/7.jpg"
+  "app": {
+    "bundle_id": "mv.caloriestracker.app",
+    "primary_category": "HEALTH_AND_FITNESS",
+    "version_string": "1.0.0",
+    "name": "Food Calories Tracker",
+    "user_access": "FULL"
+  },
+  "concept": {
+    "pitch": "A calorie, protein, and water tracker that turns your phone camera into a food logger. Point the built-in AI at your plate to detect food, estimate portions, and log the nutrition automatically, or scan a barcode, search a database of thousands of foods, or type a custom entry. A personalized onboarding sets daily calorie, protein, and water targets from your goal, body profile, and any weight-loss medication, and the dashboard tracks progress against them all day with quick-add water and a per-meal food log. Charts show protein trends, a weight timeline, and logging streaks, and a calendar view lets you review or backfill any past day. Free with a 2-item daily logging limit and ads; Pro removes the limit and ads and unlocks full history.",
+    "features": [
+      "AI camera meal scanner that detects food, estimates portions, and calculates nutrition from a photo",
+      "barcode scanner and searchable database of thousands of foods with per-100g macros",
+      "custom manual food entry for items not in the database",
+      "daily dashboard tracking calories, protein, and water against personalized goals",
+      "one-tap +250ml water logging and per-meal food log with photos",
+      "personalized onboarding that sets daily targets from goal, body profile, and medication",
+      "progress analytics: protein trend chart, weight tracker graph, and logging streaks",
+      "calendar and swipeable date history to review or backfill past days",
+      "adjustable daily targets for calories, protein, and water"
     ]
-   },
-   {
-    "display_type": "APP_IPHONE_67",
-    "files": [
-     "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/1.jpg",
-     "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/2.jpg",
-     "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/3.jpg",
-     "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/4.jpg",
-     "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/5.jpg",
-     "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/6.jpg",
-     "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/7.jpg"
+  },
+  "urls": {
+    "marketing_url": "https://beetonz.com/apps/caloriestracker",
+    "support_url": "https://beetonz.com/apps/caloriestracker/support",
+    "privacy_policy_url": "https://mittalvagadiyapolicy.blogspot.com/2026/06/privacy-policy.html"
+  },
+  "review": {
+    "contact_first_name": "Mittal",
+    "contact_last_name": "Vagadiya",
+    "contact_email": "mittalvagadiyaios@gmail.com",
+    "contact_phone": "+919638919532"
+  },
+  "availability": {
+    "all_territories": true
+  },
+  "price": {
+    "base_territory": "IND",
+    "amount": "0.00",
+    "currency": "INR"
+  },
+  "monetization": {
+    "subscription_plans": [
+      "Monthly",
+      "Yearly"
+    ],
+    "terms_url": "https://beetonz.com/apps/caloriestracker/terms",
+    "privacy_url": "https://beetonz.com/privacy"
+  },
+  "products": {
+    "base_territory": "IND",
+    "subscription_group": "CaloriesTracker Pro",
+    "subscription_group_name": "Food Calories Tracker Pro",
+    "subscriptions": [
+      {
+        "name": "Pro Monthly",
+        "product_id": "mv.caloriestracker.pro.monthly",
+        "period": "ONE_MONTH",
+        "price": "49.00",
+        "description": "Unlimited logging, no ads, full history.",
+        "review_screenshot": "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/premium.jpg"
+      },
+      {
+        "name": "Pro Yearly",
+        "product_id": "mv.caloriestracker.pro.yearly",
+        "period": "ONE_YEAR",
+        "price": "299.00",
+        "description": "Unlimited logging, no ads, full history.",
+        "review_screenshot": "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/premium.jpg"
+      }
     ]
-   }
-  ]
- },
- "deploy": {
-  "manual_submit": true,
-  "skip_session": false
- }
+  },
+  "media": {
+    "screenshots": [
+      {
+        "display_type": "APP_IPHONE_65",
+        "files": [
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/1.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/2.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/3.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/4.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/5.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/6.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/IX/7.jpg"
+        ]
+      },
+      {
+        "display_type": "APP_IPHONE_67",
+        "files": [
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/1.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/2.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/3.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/4.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/5.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/6.jpg",
+          "/Users/mittalvagadiya/Documents/Tarun Projects/GLPal/SnapMeal_ios_Assets/ss/ID/7.jpg"
+        ]
+      }
+    ]
+  }
 }

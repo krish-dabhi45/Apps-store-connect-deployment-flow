@@ -99,7 +99,7 @@ def _good_content(**over):
     # Compliant with the FLOORS as well as the caps, and with no word shared
     # between name/subtitle/keywords/promotionalText — a stub listing is no longer
     # a passing generation, so a fixture standing in for one cannot be a stub.
-    d = {"name": "Acme Pro", "subtitle": "Edit faster every day",
+    d = {"name": "Acme Photo Editor Studio", "subtitle": "Edit faster out in the field",
          "description": ("Trim a photo, fix the light, and post it before the "
                          "moment is stale.\n\nFEATURES\n"
                          "- Pull detail back out of a blown sky\n"
@@ -108,10 +108,11 @@ def _good_content(**over):
                          "- Send a 16-bit TIFF to a print lab, or a small JPEG to a "
                          "group chat\n\n") + ("Made for people who shoot more than "
                          "they sort. " * 12).strip(),
-         "keywords": "retouch,collage,exposure",
+         "keywords": ("retouch,collage,exposure,blur,resize,portrait,vintage,frame,"
+                      "sticker,contrast,shadow"),
          "promotionalText": "Dark mode arrives, and the sliders now respond while "
                             "you drag instead of after you let go. Nothing leaves "
-                            "the handset.",
+                            "the handset, and nothing asks you for a login.",
          "whatsNew": "- added dark mode", "ageRating": default_age_rating()}
     d.update(over)
     return d
@@ -128,22 +129,25 @@ def test_disclosure_is_appended_during_validation_and_counted():
 
 
 def test_description_budget_reserves_room_for_the_block():
-    """A long description must be held to (4000 - block), so model text + the
-    appended disclosure never blows Apple's 4000-char cap. The old code appended
-    first and checked against 4000, so a valid-length description failed on a
-    limit it could neither see nor fix."""
+    """model text is held to (4000 - block) so model text + the appended
+    disclosure never blows Apple's 4000-char cap. An over-budget description is
+    TRIMMED to the reduced budget deterministically (same as name/subtitle/
+    promotionalText) rather than bounced back to the model — a reasoning model
+    cannot count characters, so a regeneration round is minutes spent to land
+    over by a different amount."""
     pi = _input(monetization={"subscription_plans": ["Weekly", "Yearly"],
                               "one_time_purchases": ["credit packs"],
                               "terms_url": "https://x/t", "privacy_url": "https://x/p"})
     concept = to_concept(pi)
     block_len = len(build_purchase_disclosure(pi.monetization)) + 2
 
-    # A description that fits under 4000 on its own but NOT once the block is added.
+    # A description that fits under 4000 on its own but NOT once the block is
+    # added: trimmed to the reduced budget, no finding, ships model+block <= 4000.
     over = "w" * (4000 - block_len + 50)
-    _, findings = _validate_content(_good_content(description=over), concept)
-    msg = next((f.message for f in findings if f.field == "content.description"), "")
-    assert msg, "expected a description length finding"
-    assert str(4000 - block_len) in msg  # budget quoted is the reduced one, not 4000
+    out, findings = _validate_content(_good_content(description=over), concept)
+    assert not any(f.field == "content.description" for f in findings)
+    assert len(out["description"]) <= 4000
+    assert out["description"].rstrip().endswith("Privacy: https://x/p")  # block is the tail
 
     # A description that fits the reduced budget passes and ships model+block <= 4000.
     fits = "w" * (4000 - block_len - 10)

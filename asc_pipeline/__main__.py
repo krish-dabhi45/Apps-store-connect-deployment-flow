@@ -3,6 +3,7 @@
     asc-pipeline                 start the dashboard
     asc-pipeline setup           interactive first-time config
     asc-pipeline run  --input f  validate -> manufacture -> deploy
+    asc-pipeline agent1          run Agent-1 (the listing) alone on a typed concept (no deploy)
     asc-pipeline resume --job id continue a halted deploy from stored state
     asc-pipeline submit --job id create review submission
     asc-pipeline update          pull latest from GitHub
@@ -62,18 +63,19 @@ from .execution.auth.session import SessionAuth
 from .execution.handlers import build_handlers
 from .execution.jobs import JobStore
 from .console_importer import load_input
+from .generation.content_generator import make_agent1_content, ranked_json
+from .generation.llm.nvidia_client import NvidiaError
 from .halt import ConsoleImportError, InputBlocked, install_sigint_hard_exit
 from .orchestrator import (
     PipelineHalt,
     build_asc_client,
-    build_manufacture_clients,
+    build_nvidia_client,
     close_llm,
     deploy_stage,
     ensure_app_stage,
     resolve_iris_for_run,
     resume_deploy,
     job_succeeded,
-    build_aso_engine,
     manufacture_stage,
     session_state_path,
     shape_stage,
@@ -84,12 +86,11 @@ log = logging.getLogger("asc_pipeline")
 
 EXIT_OK, EXIT_INPUT, EXIT_MANUFACTURE, EXIT_DEPLOY, EXIT_ERROR = 0, 2, 3, 4, 5
 
-APP_HOME = Path.home() / ".asc-pipeline"
+from .config import APP_HOME, OUTPUT_DIR, redact_key_like  # defined once in config.py
 
 
 def _ensure_home() -> Path:
-    for d in (APP_HOME, APP_HOME / "secrets", APP_HOME / "output",
-              APP_HOME / "output" / "aso" / "cache", APP_HOME / "runs"):
+    for d in (APP_HOME, APP_HOME / "secrets", OUTPUT_DIR, APP_HOME / "runs"):
         d.mkdir(parents=True, exist_ok=True)
     return APP_HOME
 
@@ -102,7 +103,8 @@ _SETUP_FIELDS = [
     ("ASC_KEY_ID", "ASC Key ID (from AuthKey_<KEYID>.p8 filename)"),
     ("ASC_ISSUER_ID", "ASC Issuer ID (Users and Access > Integrations)"),
     ("ASC_P8_PATH", "full path to your AuthKey .p8 file"),
-    ("NVIDIA_API_KEYS", "NVIDIA NIM API key(s), comma-separated"),
+    ("NVIDIA_API_KEY", "NVIDIA API key (every agent runs on it)"),
+    ("NVIDIA_MODEL", "NVIDIA model id (e.g. stepfun-ai/step-3.7-flash)"),
 ]
 
 
@@ -136,15 +138,9 @@ def _setup() -> int:
             f"JOB_DB_PATH={home / 'asc_jobs.db'}",
             content, flags=re.MULTILINE,
         )
-        content = re.sub(
-            r"^ASO_CACHE_DIR=.*$",
-            f"ASO_CACHE_DIR={home / 'output' / 'aso' / 'cache'}",
-            content, flags=re.MULTILINE,
-        )
     else:
         content = "\n".join(f"{k}={v}" for k, v in values.items()) + "\n"
         content += f"JOB_DB_PATH={home / 'asc_jobs.db'}\n"
-        content += f"ASO_CACHE_DIR={home / 'output' / 'aso' / 'cache'}\n"
 
     env_path.write_text(content)
     print(f"\nwrote {env_path}")
@@ -202,19 +198,46 @@ def _update() -> int:
 # ---------------------------------------------------------------------------
 
 def _store_submission(submission: dict, pi: PipelineInput) -> Path:
-    """Write the manufactured submission where the dashboard reads it back from
+    """Write the manufactured submission to the repo's output/ folder
     (output/<bundle>-<version>.json). Also emits the "submission stored:" stage
     marker the dashboard's run tracker watches for.
 
-    Anchored to APP_HOME, not cwd: a bare Path("output") wrote next to wherever
-    the process was launched, so running `run` from the repo (or any dir other
-    than ~/.asc-pipeline) silently dropped the file somewhere the dashboard never
-    reads. APP_HOME is the same base _ensure_home() creates and _dashboard()
-    chdirs into, so writer and read-back now agree regardless of cwd."""
-    out = APP_HOME / "output" / f"{pi.app.bundle_id}-{pi.app.version_string}.json"
+    Anchored to config.OUTPUT_DIR (the repo's visible output/), NOT to cwd or
+    APP_HOME. A bare Path("output") wrote next to wherever the process launched;
+    APP_HOME put it in the hidden ~/.asc-pipeline/output the operator could not
+    see. OUTPUT_DIR is the one definition the dashboard read-back imports too, so
+    writer and reader agree regardless of cwd."""
+    out = OUTPUT_DIR / f"{pi.app.bundle_id}-{pi.app.version_string}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(submission, indent=2, ensure_ascii=False) + "\n")
     log.info("submission stored: %s", out)
+    _store_agent1_metadata(submission, pi)
+    return out
+
+
+def _store_agent1_metadata(submission: dict, pi: PipelineInput) -> Path | None:
+    """Write Agent-1's three fields on their own, as JSON
+    (output/<bundle>-<version>.agent1.json).
+
+    They are in the submission too, mixed in with everything Agent-2 and Agent-3
+    produced. On their own they are the answer to "what did the keyword research
+    decide", which is the question asked after every run — and the name in this
+    file is the name pushed to the app record.
+
+    Returns None rather than raising when there is no listing: this is an extra
+    artifact beside the submission, and it must never be the reason a
+    manufactured run fails after the submission itself was stored."""
+    listings = submission.get("listings") or []
+    if not listings:
+        log.warning("no listing in the submission — agent-1 metadata not written")
+        return None
+    listing = listings[0]
+    out = OUTPUT_DIR / f"{pi.app.bundle_id}-{pi.app.version_string}.agent1.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(ranked_json(listing) + "\n")
+    log.info("agent-1 metadata stored: %s  name=%r subtitle=%r keywords=%d bytes",
+             out, listing["name"], listing.get("subtitle", ""),
+             len(listing.get("keywords", "").encode("utf-8")))
     return out
 
 
@@ -238,12 +261,70 @@ async def _submit_after_deploy(cfg: Config, job, wait: bool) -> int:
             asc, job, wait=wait,
             interval=cfg.poll_interval_seconds, timeout=cfg.poll_timeout_seconds)
     except PipelineHalt as e:
-        log.error("%s", e)
+        # One line per blocker, like every other halt in this file. `log.error("%s", e)`
+        # printed all of them as one run-on line.
+        if len(e.reasons) > 1:
+            log.error("SUBMIT BLOCKED — %d blockers, fix them in this order:", len(e.reasons))
+        for i, r in enumerate(e.reasons, 1):
+            log.error("  %d. %s", i, r) if len(e.reasons) > 1 else log.error("SUBMIT BLOCKED: %s", r)
         return EXIT_DEPLOY
     finally:
         await asc.aclose()
     log.info("review submission created: %s", submission_id)
     _print_submit_success(submission_id, state)
+    return EXIT_OK
+
+
+def _ask(label: str, default: str = "") -> str:
+    answer = input(f"{label}{f' [{default}]' if default else ''}: ").strip()
+    return answer or default
+
+
+async def _agent1(cfg: Config) -> int:
+    """Run Agent-1 alone on a concept typed at the terminal. No input.json, no
+    front gate, no other agent, no App Store Connect — the six answers below are
+    every field build_content_user() puts in front of the model.
+    """
+    print("Agent-1 (listing) — answer six questions, blank keeps the default.\n")
+    concept = {
+        "app_name": _ask("Brand / reserved name"),
+        "pitch": _ask("One-line pitch"),
+        "features": [f.strip() for f in _ask("Features (comma separated)").split(",") if f.strip()],
+        "audience": _ask("Audience"),
+        "tone": _ask("Tone", "plain"),
+        "primaryCategory": _ask("Primary category", "UTILITIES"),
+        "versionString": _ask("Version", "1.0.0"),
+        "changelog": [],
+    }
+    if not concept["pitch"]:
+        log.error("a pitch is required — Agent-1 has nothing to write from")
+        return EXIT_INPUT
+
+    # The one agent that writes the listing, run alone on a typed concept.
+    llm = build_nvidia_client(cfg)
+    node = make_agent1_content(llm, cfg.llm_max_attempts, cfg.llm_temperature_content)
+    try:
+        out = await node({"concept": concept})
+    except NvidiaError as e:
+        log.error("AGENT-1 HALT: LLM call failed: %s", e)
+        return EXIT_MANUFACTURE
+    finally:
+        await close_llm(llm)
+
+    if not out.get("content"):
+        for f in out.get("findings", []):
+            log.error("AGENT-1 HALT: %s: %s", f.field, f.message)
+        return EXIT_MANUFACTURE
+    content = out["content"]
+    print(json.dumps(content, indent=2, ensure_ascii=False))
+    # The validator halts on a HARD limit, but the prompt also states targets
+    # nothing enforces (promotionalText 130-145 of the checked 100-170) and those
+    # are invisible in the JSON.
+    print("\n--- field spend (target from the prompt) ---")
+    for field, target in (("name", "24-30"), ("subtitle", "26-30"),
+                          ("promotionalText", "130-145"), ("description", "700-4000"),
+                          ("whatsNew", "-"), ("reviewNotes", "-")):
+        print(f"{field:>16}  {len(content.get(field) or ''):>5} chars   {target}")
     return EXIT_OK
 
 
@@ -262,21 +343,21 @@ async def _run(cfg: Config, input_path: str, dry_run: bool,
     log.info("input valid: %s v%s (%d features)",
              pi.app.bundle_id, pi.app.version_string, len(pi.concept.features))
 
-    llm, aso_llm = build_manufacture_clients(cfg)
-    aso = build_aso_engine(cfg)
+    llm = build_nvidia_client(cfg)
 
     if dry_run:
         try:
-            submission = await manufacture_stage(llm, pi, cfg.llm_max_attempts,
-                                                 privacy_temperature=cfg.llm_temperature_privacy,
-                                                 aso=aso, aso_temperature=cfg.llm_temperature_aso,
-                                                 aso_client=aso_llm)
+            submission = await manufacture_stage(
+                llm, pi, cfg.llm_max_attempts,
+                content_temperature=cfg.llm_temperature_content,
+                privacy_temperature=cfg.llm_temperature_privacy,
+)
         except PipelineHalt as e:
             for r in e.reasons:
                 log.error("MANUFACTURE HALT: %s", r)
             return EXIT_MANUFACTURE
         finally:
-            await close_llm(llm, aso_llm)
+            await close_llm(llm)
         log.info("manufacture ok: %d listing(s)", len(submission.get("listings", [])))
         _store_submission(submission, pi)
         plan = shape_stage(submission, pi)
@@ -295,12 +376,17 @@ async def _run(cfg: Config, input_path: str, dry_run: bool,
     # recovery all write to session_state_path(cfg); the deploy phase must read it.
     session = SessionAuth(cfg.apple_id, session_state_path(cfg))
     iris = await resolve_iris_for_run(cfg, asc, pi)
+    # Agent-1 hands the app name straight to app creation, so a record created by
+    # this run carries that name rather than the working title in input.app.name.
+    # Only a CREATE waits on it; an existing app is found by one GET and the two
+    # stages overlap exactly as before.
+    name_ready: asyncio.Future = asyncio.get_running_loop().create_future()
     mf_task = asyncio.create_task(
         manufacture_stage(llm, pi, cfg.llm_max_attempts,
+                          content_temperature=cfg.llm_temperature_content,
                           privacy_temperature=cfg.llm_temperature_privacy,
-                          aso=aso, aso_temperature=cfg.llm_temperature_aso,
-                          aso_client=aso_llm))
-    ea_task = asyncio.create_task(ensure_app_stage(asc, iris, pi))
+                          name_ready=name_ready))
+    ea_task = asyncio.create_task(ensure_app_stage(asc, iris, pi, name_ready))
     try:
         submission, app_id = await asyncio.gather(mf_task, ea_task)
     except PipelineHalt as e:
@@ -312,7 +398,7 @@ async def _run(cfg: Config, input_path: str, dry_run: bool,
         for t in (mf_task, ea_task):
             t.cancel()
         await asyncio.gather(mf_task, ea_task, return_exceptions=True)
-        await close_llm(llm, aso_llm)
+        await close_llm(llm)
         if iris is not None:
             await iris.aclose()
 
@@ -344,10 +430,10 @@ async def _run(cfg: Config, input_path: str, dry_run: bool,
 
 
 def _load_submission(bundle_id: str, version: str) -> dict | None:
-    """The manufactured content (listings + ASO) a prior run stored, read back so
+    """The manufactured content (listings) a prior run stored, read back so
     resume --input can re-shape the plan with corrected input WITHOUT re-running
     the LLM. Same path _store_submission writes."""
-    p = APP_HOME / "output" / f"{bundle_id}-{version}.json"
+    p = OUTPUT_DIR / f"{bundle_id}-{version}.json"
     try:
         return json.loads(p.read_text())
     except (OSError, ValueError):
@@ -469,7 +555,12 @@ async def _submit(cfg: Config, job_id: str, wait: bool) -> int:
             asc, job, wait=wait,
             interval=cfg.poll_interval_seconds, timeout=cfg.poll_timeout_seconds)
     except PipelineHalt as e:
-        log.error("%s", e)
+        # One line per blocker, like every other halt in this file. `log.error("%s", e)`
+        # printed all of them as one run-on line.
+        if len(e.reasons) > 1:
+            log.error("SUBMIT BLOCKED — %d blockers, fix them in this order:", len(e.reasons))
+        for i, r in enumerate(e.reasons, 1):
+            log.error("  %d. %s", i, r) if len(e.reasons) > 1 else log.error("SUBMIT BLOCKED: %s", r)
         return EXIT_DEPLOY
     finally:
         await asc.aclose()
@@ -525,6 +616,27 @@ def _import_console(input_path: str, out_path: str) -> int:
 # config loader with friendly error
 # ---------------------------------------------------------------------------
 
+def _log_config_source(cfg: Config) -> None:
+    """Name the .env actually loaded and what came out of it, before any work.
+
+    Nothing logged this, and several failures hid behind the silence: a .env
+    switched to another provider that was never read (the edited file was the
+    repo's, not APP_HOME's), and a key that could not authenticate against the
+    configured endpoint, which surfaced only as a 401 minutes into a deploy.
+    The warnings themselves live on Config so the dashboard reports the same
+    ones from the same code.
+    """
+    log.info("config: %s", APP_HOME / ".env")
+    # redact_key_like, not the raw value: an endpoint that holds a mistyped API
+    # key would otherwise print the key in full on every run — which is exactly
+    # what happened, into a log the operator then pasted elsewhere.
+    log.info("  agents: %s | model %s | key %s",
+             redact_key_like(cfg.nvidia_base_url), cfg.nvidia_model or "(unset)",
+             cfg.nvidia_key_fingerprint())
+    for w in cfg.config_warnings():
+        log.warning("CONFIG: %s", w)
+
+
 def _load_config_or_exit():
     try:
         return load_config(APP_HOME / ".env")
@@ -574,6 +686,8 @@ def main(argv: list[str] | None = None) -> int:
     p_sub.add_argument("--job", required=True)
     p_sub.add_argument("--wait", action="store_true")
 
+    sub.add_parser("agent1", help="run Agent-1 (the whole listing) alone on a concept typed at the prompt")
+
     p_val = sub.add_parser("validate-input", help="check an input.json")
     p_val.add_argument("--input", required=True)
 
@@ -593,12 +707,14 @@ def main(argv: list[str] | None = None) -> int:
         return _update()
 
     cfg = None
-    if args.cmd in ("run", "submit", "resume"):
+    if args.cmd in ("run", "submit", "resume", "agent1"):
         cfg = _load_config_or_exit()
         if cfg is None:
             return EXIT_ERROR
     logging.basicConfig(level=getattr(cfg, "log_level", "INFO") if cfg else "INFO",
                         format="%(levelname)s %(name)s: %(message)s")
+    if cfg is not None:
+        _log_config_source(cfg)
 
     if args.cmd == "run":
         return asyncio.run(_run(cfg, args.input, args.dry_run,
@@ -608,6 +724,8 @@ def main(argv: list[str] | None = None) -> int:
                                    input_path=args.input))
     if args.cmd == "submit":
         return asyncio.run(_submit(cfg, args.job, args.wait))
+    if args.cmd == "agent1":
+        return asyncio.run(_agent1(cfg))
     if args.cmd == "validate-input":
         return _validate_input(args.input)
     if args.cmd == "import-console":

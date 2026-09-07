@@ -85,6 +85,11 @@ def to_deploy_plan(
             "copyright": submission["copyright"],
         },
         "app_info_localizations": app_info_localizations,
+        # Nothing fills this any more: the listing carries one name. push_api's
+        # ladder reads the key and ends at the live reserved brand, which Apple
+        # already accepted as unique, so a 409 on the manufactured name still
+        # ships. Kept explicit so the plan shape is unchanged for resumed jobs.
+        "app_name_fallbacks": {},
         "version_localizations": version_localizations,
         "review_notes": submission.get("reviewNotes", ""),
         # Input's review contact + demo account + the manufactured notes, shaped
@@ -92,7 +97,7 @@ def to_deploy_plan(
         "review_details": _review_details(review or {}, submission.get("reviewNotes", "")),
         "age_rating": submission.get("ageRating", {}),
         # App Privacy pushed in the session phase. Deterministic input `data_types`
-        # (already Apple-shaped) win over Agent-2's mapping of `collected` — privacy
+        # (already Apple-shaped) win over Agent-3's mapping of `collected` — privacy
         # is legally load-bearing, so an explicit declaration is authoritative.
         # Either way the fleet-standard ad-SDK label (STANDARD_PRIVACY_USAGES) is
         # unioned in: every deployment publishes it, input only ever ADDS the
@@ -100,7 +105,7 @@ def to_deploy_plan(
         # deploy.skip_session is the only way to leave App Privacy untouched.
         "privacy_usages": with_standard(
             privacy_data_types or submission.get("privacyUsages", [])),
-        # Agent-3 output.
+        # Field Normalizer output.
         "release_type": submission.get("releaseType", "MANUAL"),
         "scheduled_release_date": submission.get("scheduledReleaseDate"),
         "territories": submission.get("territories"),

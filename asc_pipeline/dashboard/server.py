@@ -8,14 +8,16 @@ so the form can never accept something run_pipeline.py would reject.
 (assess_progress, over the JWT API), then writes the input.json and launches
 run_pipeline.py as a background process. /api/runs/{id} reports its status.
 
-Run from the repo root:
-    uvicorn dashboard.server:app --reload --port 8787
+Start with `asc-pipeline dashboard`, or a raw `uvicorn
+asc_pipeline.dashboard.server:app` from anywhere — every path below is anchored
+to config.APP_HOME, so the launch directory does not affect what this reads.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import re
 import signal
@@ -32,7 +34,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ValidationError
 
-from ..config import load_config
+from ..config import (APP_HOME, NVIDIA_DEFAULT_URL, OUTPUT_DIR, endpoint_problem,
+                      is_url, load_config, redact_key_like)
 from ..console_importer import import_console_document
 from ..execution.auth.session import SessionAuth, write_session_from_cookie_header
 from ..execution.jobs import JobStore
@@ -48,17 +51,23 @@ from ..orchestrator import (
 )
 from ..raw_input import PipelineInput
 
+log = logging.getLogger(__name__)
+
 PKG_DIR = Path(__file__).resolve().parent
 # Directory that CONTAINS the asc_pipeline package the server is running from.
-# The child is spawned with cwd=CWD (the config home, ~/.asc-pipeline), which has
+# The child is spawned with cwd=APP_HOME (the config home, ~/.asc-pipeline), which has
 # no asc_pipeline/ on it, so a bare `python -m asc_pipeline` would resolve to
 # whatever copy is installed in site-packages — which can be an OLDER build than
 # the server itself. Pinning this on the child's PYTHONPATH guarantees the run
 # subprocess executes the SAME code as the dashboard, so a flag the server passes
 # (e.g. --submit) is never rejected by a stale installed copy.
 PKG_ROOT = str(PKG_DIR.parent.parent)
-CWD = Path.cwd()
-RUNS_DIR = CWD / "runs"
+# Imported, never recomputed and never Path.cwd(). This used to be the launch
+# directory, so a dashboard started anywhere but ~/.asc-pipeline read a different
+# .env, runs/ and output/ than the pipeline wrote — the history looked empty and
+# finished submissions looked missing, though both were on disk the whole time.
+# config.APP_HOME is the single definition; see the note there.
+RUNS_DIR = APP_HOME / "runs"
 RUNS_DIR.mkdir(exist_ok=True)
 
 app = FastAPI(title="ASC Deployment Dashboard")
@@ -96,17 +105,26 @@ MODE_FLAGS = {
     "full": ["--submit"],         # deploy + auto-submit to App Review
 }
 
-ENV_PATH = CWD / ".env"                       # the running config the pipeline loads
+ENV_PATH = APP_HOME / ".env"                       # the running config the pipeline loads
 ENV_EXAMPLE = PKG_DIR.parent / ".env.example" # bundled template, same one `setup` uses
 
-# The four credentials `asc-pipeline setup` collects, plus the optional Apple ID
-# used only for session capture. Same keys, so the dashboard writes the identical
-# .env the CLI setup would.
+# The credentials `asc-pipeline setup` collects, plus the optional Apple ID used
+# only for session capture. Same keys, so the dashboard writes the identical .env
+# the CLI setup would.
 CONFIG_FIELDS = [
     ("ASC_KEY_ID", "ASC Key ID", False),
     ("ASC_ISSUER_ID", "ASC Issuer ID", True),
     ("ASC_P8_PATH", "Absolute path to your AuthKey .p8 file", False),
-    ("NVIDIA_API_KEYS", "NVIDIA NIM API key(s), comma-separated", True),
+    # The endpoint sits WITH the key, deliberately. It is what decides the
+    # provider, and it was previously settable nowhere in this UI — so switching
+    # provider meant hand-editing a file, and the natural file to edit (the one in
+    # the repo) is not the one the pipeline reads. A key and the endpoint it
+    # authenticates against are one decision and must be editable in one place.
+    # The key and the endpoint it authenticates against are one decision, so both
+    # live here. A key settable nowhere in this UI means hand-editing a file, and
+    # the natural file to edit is not the one the pipeline reads.
+    ("NVIDIA_BASE_URL", "LLM endpoint (defaults to https://integrate.api.nvidia.com/v1)", False),
+    ("NVIDIA_API_KEY", "LLM API key — every agent runs on it", True),
     ("APPLE_ID", "Apple ID email (optional — only for session capture)", False),
 ]
 
@@ -117,16 +135,12 @@ CONFIG_FIELDS = [
 # launched from the CLI, and the operator would have no idea why.
 TUNING_FIELDS = {
     "NVIDIA_MODEL": "str",
-    "ASO_WRITER_MODEL": "str",
+    "NVIDIA_RPM": "int",
+    "LLM_TEMPERATURE_CONTENT": "float",
+    "LLM_TEMPERATURE_PRIVACY": "float",
     "LLM_REQUEST_TIMEOUT": "float",
     "LLM_MAX_TOKENS": "int",
     "LLM_MAX_ATTEMPTS": "int",
-    "LLM_TEMPERATURE_CONTENT": "float",
-    "NVIDIA_RPM": "int",
-    "ASO_ENABLED": "bool",
-    "ASO_TIMEOUT_SECONDS": "float",
-    "ASO_CAP": "int",
-    "ASO_CONCURRENCY": "int",
     "ASC_MAX_CONCURRENCY": "int",
     "DEPLOY_MAX_ATTEMPTS_PER_PHASE": "int",
     "POLL_INTERVAL_SECONDS": "int",
@@ -136,16 +150,29 @@ TUNING_FIELDS = {
 # Knobs where 0 is not "unlimited" but a footgun: a 0 semaphore never admits a
 # request, 0 attempts never runs the phase, a 0s poll interval is a busy loop.
 _TUNING_MIN_ONE = {
-    "LLM_MAX_ATTEMPTS", "NVIDIA_RPM", "ASO_CAP", "ASO_CONCURRENCY",
-    "ASO_TIMEOUT_SECONDS", "ASC_MAX_CONCURRENCY",
+    "LLM_MAX_ATTEMPTS", "NVIDIA_RPM", "ASC_MAX_CONCURRENCY",
     "DEPLOY_MAX_ATTEMPTS_PER_PHASE", "POLL_INTERVAL_SECONDS",
     "POLL_TIMEOUT_SECONDS",
 }
 
 
+# Text knobs that may not be blanked. config.load_config REQUIRES PERPLEXITY_PRESET —
+# the preset IS the model decision, and it must come from .env and nowhere else — so
+# an empty box here would write a .env that fails on every future run, CLI included,
+# with nothing on this page having said so. Same reasoning as the numeric checks.
+# NVIDIA_MODEL is the whole model choice for every agent, and config.load_config
+# REQUIRES it, so blanking it here would write a .env that fails on every future
+# run, CLI included, with nothing on this page having said so.
+_TUNING_REQUIRED_TEXT = {"NVIDIA_MODEL"}
+
+
 def tuning_errors(vals: dict[str, str]) -> list[str]:
     """Per-knob errors, checked BEFORE anything is written to .env."""
     errs = []
+    for key in _TUNING_REQUIRED_TEXT:
+        if key in vals and not vals[key].strip():
+            errs.append(f"{key}: required — it is the whole model choice on its side "
+                        f"of the run and has no default")
     for key, kind in TUNING_FIELDS.items():
         if key not in vals or kind == "str":
             continue
@@ -160,13 +187,36 @@ def tuning_errors(vals: dict[str, str]) -> list[str]:
             want = "a number" if kind == "float" else "a whole number"
             errs.append(f"{key}: expected {want}, got {raw!r}")
             continue
-        if key in _TUNING_MIN_ONE:
+        # Both providers reject a temperature outside 0..2 with a 400, which the
+        # operator would only see minutes into a run. The <input max> in the
+        # template is a hint; this is the check.
+        if key.startswith("LLM_TEMPERATURE_") and not 0.0 <= num <= 2.0:
+            errs.append(f"{key}: must be between 0 and 2, got {raw}")
+        elif key in _TUNING_MIN_ONE:
             if num < 1:
                 errs.append(f"{key}: must be at least 1, got {raw}")
         elif num < 0:
             errs.append(f"{key}: cannot be negative, got {raw}")
-        if key == "LLM_TEMPERATURE_CONTENT" and not (0.0 <= num <= 2.0):
-            errs.append(f"{key}: must be between 0 and 2, got {raw}")
+    return errs
+
+
+def credential_errors(vals: dict[str, str]) -> list[str]:
+    """Refuse an endpoint/key swap at the box where it is made.
+
+    The two pairs sit next to each other in the form, and a key pasted into an
+    endpoint costs a full run: every request fails on a URL with no scheme, and
+    the value ends up in logs. Checked before anything is written, like every
+    other value on this page.
+    """
+    errs = []
+    for url_key, default in (("NVIDIA_BASE_URL", NVIDIA_DEFAULT_URL),):
+        if url_key in vals:
+            problem = endpoint_problem(vals[url_key], url_key, default)
+            if problem:
+                errs.append(problem)
+    for key_key, url_key in (("NVIDIA_API_KEY", "NVIDIA_BASE_URL"),):
+        if key_key in vals and is_url(vals[key_key]):
+            errs.append(f"{key_key} holds a URL, not a key — that value belongs in {url_key}.")
     return errs
 
 
@@ -217,20 +267,12 @@ def _write_env(values: dict[str, str]) -> None:
     if fresh:
         # Machine-local paths, pinned once at creation. Never rewritten on a
         # later save — the operator may have pointed them somewhere else.
-        content = _set_key(content, "JOB_DB_PATH", str(CWD / "asc_jobs.db"))
-        content = _set_key(content, "ASO_CACHE_DIR",
-                           str(CWD / "output" / "aso" / "cache"))
+        content = _set_key(content, "JOB_DB_PATH", str(APP_HOME / "asc_jobs.db"))
     ENV_PATH.write_text(content)
-    # python-dotenv does NOT override an already-set os.environ, so this
-    # long-lived server process would keep serving the values it read at startup
-    # and the operator would see the save "not take". Re-read with override so
-    # /api/config reflects what is now on disk. Run subprocesses are unaffected
-    # either way — each one starts fresh and reads the file itself.
-    try:
-        from dotenv import load_dotenv
-        load_dotenv(ENV_PATH, override=True)
-    except ImportError:
-        pass
+    # No os.environ refresh needed: load_config reads the FILE on every call and
+    # lets it win, so the next /api/config already reflects this write. The
+    # override-reload that used to live here was a workaround for load_config
+    # pinning its first read into os.environ; that cause is fixed in config.py.
 
 
 def field_errors(raw: dict) -> list[dict]:
@@ -323,7 +365,7 @@ async def api_submit(body: SubmitBody):
     asc_info = None
     if body.mode != "dry-run":
         try:
-            cfg = load_config(CWD / ".env")
+            cfg = load_config(APP_HOME / ".env")
             cfg.validate_runtime()
         except Exception as e:
             return JSONResponse({"ok": False, "stage": "asc-config", "errors": [
@@ -353,22 +395,7 @@ async def api_submit(body: SubmitBody):
 
     cmd = [sys.executable, "-m", "asc_pipeline", "run",
            "--input", str(input_path)] + MODE_FLAGS[body.mode]
-    env = os.environ.copy()
-    # Make the CURRENT .env file authoritative for the child. The pipeline's
-    # load_config calls load_dotenv WITHOUT override, so a value this long-lived
-    # server read earlier is frozen in its os.environ and would win over a later
-    # direct edit to .env — the child, inheriting that snapshot, would silently run
-    # STALE config (e.g. an old LLM_REQUEST_TIMEOUT after you changed it in the
-    # file). Overlaying the file's current values on the child's env fixes that
-    # without mutating the server's own environ. NVIDIA_API_KEYS is exempt from
-    # correctness worry: load_config re-reads it raw from the file if mangled.
-    try:
-        from dotenv import dotenv_values
-        env.update({k: v for k, v in dotenv_values(ENV_PATH).items() if v is not None})
-    except ImportError:
-        pass
-    env["PYTHONPATH"] = PKG_ROOT + (os.pathsep + env["PYTHONPATH"]
-                                    if env.get("PYTHONPATH") else "")
+    env = _child_env()
     # A dashboard run is headless and detached (stdin closed). Forbid the child's
     # server-side session capture: with it on, a deploy that needs an ASC web
     # session would open a Chrome window ON THE SERVER (invisible to the operator)
@@ -377,7 +404,7 @@ async def api_submit(body: SubmitBody):
     # with a clear "no usable session" message. Deterministic, never blocking.
     env["APPLE_SESSION_CAPTURE"] = "0"
     log_f = open(log_path, "w")
-    proc = subprocess.Popen(cmd, cwd=str(CWD), env=env, stdout=log_f,
+    proc = subprocess.Popen(cmd, cwd=str(APP_HOME), env=env, stdout=log_f,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     meta = {"run_id": run_id, "pid": proc.pid, "mode": body.mode,
             "bundle_id": pi.app.bundle_id, "version": pi.app.version_string,
@@ -468,7 +495,7 @@ async def api_stop_run(run_id: str):
 @app.get("/api/config")
 async def api_config():
     """Read-only health: is the tool configured, are the ASC credentials usable,
-    is the Apple web-session fresh, is ASO on. Safe to expose — no secret values,
+    is the Apple web-session fresh. Safe to expose — no secret values,
     only presence/validity."""
     out = {"configured": ENV_PATH.is_file(), "env_path": str(ENV_PATH),
            "fields": [{"key": k, "label": lbl, "secret": sec}
@@ -485,8 +512,13 @@ async def api_config():
         "asc_p8_path": cfg.asc_p8_path,
         "asc_p8_exists": Path(cfg.asc_p8_path).is_file(),
         "apple_id": cfg.apple_id or "",
-        "nvidia_key_count": len(cfg.nvidia_keys_plain()),
-        "aso_enabled": cfg.aso_enabled,
+        "nvidia_base_url": redact_key_like(cfg.nvidia_base_url),
+        "nvidia_model": cfg.nvidia_model,
+        "nvidia_key_fingerprint": cfg.nvidia_key_fingerprint(),
+        # Loadable but unworkable config (e.g. a key that cannot authenticate
+        # against the configured endpoint). Same Config.config_warnings() the CLI
+        # logs at startup, so the page and the terminal never disagree.
+        "warnings": cfg.config_warnings(),
         "session_fresh": fresh,
         "session_reason": reason,
         # Current effective values, so the form shows what is actually in force
@@ -506,7 +538,7 @@ class ConfigBody(BaseModel):
 # credentials/tuning). So they are remembered here: the last non-empty values a
 # deploy supplied are written to defaults.json and pre-filled into the next
 # form. Entering new values on a later deploy overwrites the remembered set.
-DEFAULTS_PATH = CWD / "defaults.json"
+DEFAULTS_PATH = APP_HOME / "defaults.json"
 _DEFAULT_MAP = {
     "review.contact_first_name": ("review", "contact_first_name"),
     "review.contact_last_name": ("review", "contact_last_name"),
@@ -563,12 +595,16 @@ async def api_write_config(body: ConfigBody, request: Request):
     # an omitted key means "leave it alone" — that is what lets the operator save
     # a timeout without retyping secrets the form never shows back.
     if not ENV_PATH.is_file():
-        required = ["ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_P8_PATH", "NVIDIA_API_KEYS"]
+        # Both providers are on manufacture's critical path — a run with only one
+        # of them halts at the first call of the other — so a first save must
+        # carry both keys, and the model choice each side is required to state.
+        required = ["ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_P8_PATH",
+                    "NVIDIA_API_KEY", "NVIDIA_MODEL"]
         missing = [k for k in required if not vals.get(k)]
         if missing:
             return JSONResponse({"ok": False, "message": f"missing required: {', '.join(missing)}"},
                                 status_code=422)
-    errs = tuning_errors(vals)
+    errs = credential_errors(vals) + tuning_errors(vals)
     if errs:
         return JSONResponse({"ok": False, "message": "; ".join(errs)}, status_code=422)
     _write_env(vals)
@@ -580,7 +616,7 @@ async def api_write_config(body: ConfigBody, request: Request):
             "message": "Configuration saved. Applies to the next run you launch."}
 
 
-UPLOADS_DIR = CWD / "uploads"
+UPLOADS_DIR = APP_HOME / "uploads"
 
 # Accept only real images, decided by the file's own magic bytes — never by the
 # client-supplied name, which is used only as a response label and never for the
@@ -788,15 +824,15 @@ def manufactured_listing(meta: dict) -> dict | None:
     """The three App Store fields the run actually produced, read from the
     submission JSON run_pipeline.py writes to output/.
 
-    Read, not recomputed — same rule as validation. These are the fields Agent-4a
-    decides, and the operator has no other way to see what ASO chose short of
+    Read, not recomputed — same rule as validation. These are the fields Agent-1
+    decides, and the operator has no other way to see what it chose short of
     opening the file or reading the log. Byte counts are included because keywords
     is capped in UTF-8 BYTES, not characters, and an accented term costs two.
     """
     bundle, version = meta.get("bundle_id"), meta.get("version")
     if not (bundle and version):
         return None
-    path = CWD / "output" / f"{bundle}-{version}.json"
+    path = OUTPUT_DIR / f"{bundle}-{version}.json"
     try:
         listing = json.loads(path.read_text())["listings"][0]
     except (OSError, ValueError, KeyError, IndexError):
@@ -807,10 +843,30 @@ def manufactured_listing(meta: dict) -> dict | None:
             for f in ("name", "subtitle", "keywords")}
 
 
+_RUNS_SHOWN = 20
+
+
 @app.get("/api/runs")
 async def api_runs():
-    metas = sorted(RUNS_DIR.glob("*-meta.json"), reverse=True)
-    return {"runs": [json.loads(p.read_text()) for p in metas[:20]]}
+    """Newest first BY START TIME, not by filename.
+
+    A resume run's id is "resume-<stamp>" while a deploy's is a bare "<stamp>",
+    and 'r' sorts above '2' — so a filename sort pinned EVERY resume above EVERY
+    deploy no matter how old. Four stale resumes then sat at the top of the
+    history and pushed the day's real deploys toward (or past) the 20-item
+    window, which reads as "today's runs are missing".
+
+    Every meta has to be read to sort by time, so a half-written one is skipped
+    rather than allowed to 500 the whole history view.
+    """
+    runs = []
+    for p in RUNS_DIR.glob("*-meta.json"):
+        try:
+            runs.append(json.loads(p.read_text()))
+        except (OSError, ValueError):
+            log.warning("skipping unreadable run meta %s", p.name)
+    runs.sort(key=lambda d: d.get("started_ts") or 0, reverse=True)
+    return {"runs": runs[:_RUNS_SHOWN]}
 
 
 # ---- Resume a halted deploy job -------------------------------------------
@@ -821,15 +877,19 @@ async def api_runs():
 # phases against the stored plan.
 
 def _child_env() -> dict:
-    """Environment for a spawned pipeline child — same rules as /api/submit:
-    overlay the CURRENT .env so a stale server os.environ can't win, pin
-    PYTHONPATH to this package, and forbid interactive session capture."""
+    """Environment for a spawned pipeline child: pin PYTHONPATH to this package
+    and forbid interactive session capture.
+
+    No .env overlay any more. The child reads the file itself through
+    load_config, which no longer inherits a frozen snapshot from anyone, so
+    copying the file into the environment would only create a second path for the
+    same values to arrive by — and, because a real environment variable outranks
+    the file, a stale copy here would be the thing that wins. APPLE_SESSION_CAPTURE
+    is set deliberately and does still outrank the file: a dashboard run is
+    detached with stdin closed, so a child that tried to capture a session would
+    open a Chrome window on the server or block on a prompt nobody can answer.
+    """
     env = os.environ.copy()
-    try:
-        from dotenv import dotenv_values
-        env.update({k: v for k, v in dotenv_values(ENV_PATH).items() if v is not None})
-    except ImportError:
-        pass
     env["PYTHONPATH"] = PKG_ROOT + (os.pathsep + env["PYTHONPATH"]
                                     if env.get("PYTHONPATH") else "")
     env["APPLE_SESSION_CAPTURE"] = "0"
@@ -913,7 +973,7 @@ async def api_resume_job(job_id: str, body: ResumeBody = ResumeBody()):
         input_path.write_text(json.dumps(body.input, indent=2, ensure_ascii=False) + "\n")
         cmd += ["--input", str(input_path)]
     log_f = open(log_path, "w")
-    proc = subprocess.Popen(cmd, cwd=str(CWD), env=_child_env(), stdout=log_f,
+    proc = subprocess.Popen(cmd, cwd=str(APP_HOME), env=_child_env(), stdout=log_f,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     meta = {"run_id": run_id, "pid": proc.pid, "mode": "resume", "job_id": job_id,
             "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),

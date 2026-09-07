@@ -1,44 +1,74 @@
-"""Agent-1: Content — generates App Store listing text, driven by a guardrail
-system prompt (generation/prompts.py) and enforced by a validator via the
-shared repair loop (generation/agent_loop.py).
+"""Agent-2: Content — generates the App Store listing BODY COPY, driven by a
+guardrail system prompt (generation/prompts.py) and enforced by a validator via
+the shared repair loop (generation/agent_loop.py).
+
+It does NOT write name, subtitle or keywords: those three ranked fields come
+from Agent-1 (generation/trending_keywords.py), which researches them against
+live App Store search. Agent-2 owns description, promotionalText, whatsNew,
+reviewNotes and ageRating, and nothing else.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import re
 
 from ..validators import age_rating, limits, semantic
 from .agent_loop import Findings, LLMClient, run_agent
 from .disclosure import append_disclosure, build_purchase_disclosure as disclosure_block
-from .prompts import AGENT1_CONTENT
+from .prompts import AGENT2_CONTENT
+
+log = logging.getLogger(__name__)
 
 _CONTENT_LIMITS = {
-    "name": limits.NAME_MAX_CHARS, "subtitle": limits.SUBTITLE_MAX_CHARS,
-    "description": limits.DESCRIPTION_MAX_CHARS, "promotionalText": limits.PROMOTIONAL_TEXT_MAX_CHARS,
-    "whatsNew": limits.WHATS_NEW_MAX_CHARS, "reviewNotes": limits.DESCRIPTION_MAX_CHARS,
+    "name": limits.NAME_MAX_CHARS,
+    "subtitle": limits.SUBTITLE_MAX_CHARS,
+    "description": limits.DESCRIPTION_MAX_CHARS,
+    "promotionalText": limits.PROMOTIONAL_TEXT_MAX_CHARS,
+    "whatsNew": limits.WHATS_NEW_MAX_CHARS,
+    "reviewNotes": limits.DESCRIPTION_MAX_CHARS,
 }
 # promotionalText is included: it is a real ASO surface (170 chars, shown above
 # the description) and it is the only listing field Apple lets you change WITHOUT
 # shipping a new build or a review cycle. Leaving it empty forfeits that slot, so
 # it is generated from the input like every other field rather than skipped.
-_REQUIRED_CONTENT = ("name", "subtitle", "description", "keywords", "promotionalText")
+_REQUIRED_CONTENT = ("name", "subtitle", "keywords", "description", "promotionalText")
+
+# The three fields Apple ranks, in the order it weights them. One tuple so the
+# JSON artifact, the aggregator and the tests cannot drift apart.
+RANKED_FIELDS = ("name", "subtitle", "keywords")
+
+
+def ranked_json(listing: dict, indent: int | None = 2) -> str:
+    """The three ranked fields as JSON, always in weight order."""
+    return json.dumps({k: listing[k] for k in RANKED_FIELDS}, indent=indent,
+                      ensure_ascii=False)
 
 
 def build_content_user(concept: dict) -> str:
     lines = [
-        # The aggregator ships the REGISTERED app name (concept.app_name), not the
-        # one generated below — so without this line the model writes a subtitle and
-        # keywords that repeat a brand it was never shown, and Apple indexes the
-        # repeat for nothing. Named first because it constrains every other field.
-        f"Registered app name (Apple already indexes it — do NOT reuse its words in "
-        f"subtitle, keywords, or promotionalText): {concept.get('app_name', '')}",
+        # The reserved brand is context, not an instruction to keep it: the name
+        # this agent writes is the one that ships, and push_api falls back to the
+        # reserved brand only if Apple 409s it as a duplicate.
+        ("You write the whole listing, including the app NAME, SUBTITLE and KEYWORD "
+         "field - the three Apple ranks."
+         + (f" The reserved/placeholder brand is '{concept['app_name']}' - you may keep "
+            f"it, extend it, or replace it with a stronger name."
+            if (concept.get("app_name") or "").strip() else "")),
         f"App pitch: {concept.get('pitch', '')}",
-        f"Features: {', '.join(concept.get('features', []))}",
-        f"Audience: {concept.get('audience', '')}",
-        f"Tone: {concept.get('tone', '')}",
-        f"Category: {concept.get('primaryCategory', '')}",
-        f"Version: {concept.get('versionString', '')}",
     ]
+    # Only fields the input actually carries. A bare "Features:" with nothing after
+    # it is not neutral — it states that the app has none, and the model then writes
+    # the FEATURES bullets from whatever it can mine out of the pitch. Observed on a
+    # live run whose input.json had features: [] and audience: "".
+    for label, value in (("Features", ", ".join(concept.get("features") or [])),
+                         ("Audience", concept.get("audience") or ""),
+                         ("Tone", concept.get("tone") or ""),
+                         ("Category", concept.get("primaryCategory") or ""),
+                         ("Version", concept.get("versionString") or "")):
+        if value.strip():
+            lines.append(f"{label}: {value}")
     # Apple requires a What's New entry on every version after the first, so the
     # instruction has to follow the actual input instead of always claiming a
     # first release — that hardcoded claim silently emptied whatsNew even for
@@ -64,45 +94,87 @@ def build_content_user(concept: dict) -> str:
     return "\n".join(lines)
 
 
-def _strip_redundant_keywords(keywords: str, *fields: str) -> str:
-    """Drops keyword tokens whose ROOT already appears in a higher-priority field
-    (the app name, the subtitle, the promotional text) or in an earlier keyword.
+def fit_keywords_to_byte_limit(keywords: str, max_bytes: int) -> str:
+    """Drops trailing comma-separated terms — never edits or invents one — until
+    the string fits Apple's UTF-8 byte cap. Deterministic here rather than asked
+    for in the prompt: models count UTF-8 bytes unreliably (non-ASCII costs 2-4
+    bytes a char) and regenerate a differently-oversized list every attempt
+    instead of converging."""
+    if len(keywords.encode("utf-8")) <= max_bytes:
+        return keywords
+    terms = keywords.split(",")
+    while terms and len(",".join(terms).encode("utf-8")) > max_bytes:
+        terms.pop()
+    return ",".join(terms)
 
-    App Store search indexes name + subtitle + keywords as one stemmed bag, so a
-    keyword repeating any of them buys no extra discovery and only spends the
-    100-byte budget. Root-level via semantic.root, the same stemming Apple's own
-    search applies, so "tracker" is dropped when the subtitle says "tracks".
 
-    This is mechanically decidable, so it is fixed here rather than sent back
-    through a repair round trip — an LLM call on manufacture's critical path.
-    Never edits or invents a term: it only drops. Hands back the original if
+def _normalize_keywords(raw: str) -> str:
+    """Apple's own format: lowercase, comma-separated, no spaces, no duplicates —
+    a space after a comma and a repeated term both spend budget for nothing.
+
+    Does NOT byte-fit. The trim has to run last, after the already-ranked terms
+    are dropped: cutting the tail first throws away terms that the drop was about
+    to make room for.
+    """
+    seen: list[str] = []
+    for term in raw.split(","):
+        term = term.strip().lower()
+        if term and term not in seen:
+            seen.append(term)
+    return ",".join(seen)
+
+
+def _drop_keywords_already_ranked(keywords: str, *fields: str) -> str:
+    """Drop keyword terms whose ROOT already appears in the name or subtitle, or
+    in an earlier keyword.
+
+    Apple indexes the three fields as one stemmed bag, so "pace" in the name and
+    "pace" in the keyword field buy one ranking slot between them, not two. That
+    is mechanically decidable, so it is fixed here rather than sent back through
+    a repair round trip — and a round trip here is not cheap: a live run spent
+    25 seconds of Agent-1's third and last attempt on a rejection whose whole
+    content was four keywords repeating the title, then halted the run.
+
+    Never edits or invents a term, only drops, and hands back the original if
     every term collides, so the field is never emptied.
     """
-    if not keywords:
-        return keywords
     seen = {semantic.root(w) for f in fields for w in semantic.words(f)}
     kept = []
-    for tok in (t.strip() for t in keywords.split(",")):
-        if not tok:
+    for term in (t.strip() for t in keywords.split(",")):
+        if not term:
             continue
-        roots = {semantic.root(w) for w in tok.lower().split()}
+        roots = {semantic.root(w) for w in term.lower().split()}
         if roots & seen:
             continue
         seen |= roots
-        kept.append(tok)
+        kept.append(term)
     return ",".join(kept) if kept else keywords
+
+
+_LIST_SEPARATORS = re.compile(r"[,/|•·]")
+# A word that only appears in a sentence, never between two keywords. Counting
+# separators alone is not enough: "Crop, relight, and export" has two commas and
+# is ordinary English, while "Run Tracker, GPS, Pace" has two and is a CSV.
+_CONNECTORS = re.compile(r"(?:^|\s)(?:and|&|with|for|your|the|to|in|on|plus|from)(?:\s|$)",
+                         re.IGNORECASE)
+
+
+
+
+def _reads_as_a_list(text: str) -> bool:
+    """Two or more separators and not one connecting word — that is a list."""
+    return len(_LIST_SEPARATORS.findall(text)) >= 2 and not _CONNECTORS.search(text)
 
 
 def _fit_text_to_char_limit(text: str, max_chars: int) -> str:
     """Trim free-text prose to Apple's character cap WITHOUT inventing words —
     never edits or adds text, only drops from the end.
 
-    Same rationale as _fit_keywords_to_byte_limit: an LLM cannot reliably count
-    characters, so the repair loop regenerates a fresh promotionalText each
-    attempt and lands over the cap by a DIFFERENT amount every time (observed in
-    the wild: 211 -> 187 -> 249) instead of converging. Prompt-only length
-    control is probabilistic; this makes the cap deterministic, exactly as the
-    keyword byte-fit does for keywords.
+    An LLM cannot reliably count characters, so the repair loop regenerates a
+    fresh promotionalText each attempt and lands over the cap by a DIFFERENT
+    amount every time (observed in the wild: 211 -> 187 -> 249) instead of
+    converging. Prompt-only length control is probabilistic; this makes the cap
+    deterministic.
 
     Prefer dropping whole trailing sentences so the result still reads as
     finished copy. Only if even the first sentence is over the cap do we fall
@@ -129,28 +201,9 @@ def _fit_text_to_char_limit(text: str, max_chars: int) -> str:
     return clipped.rstrip(" ,;:-–—") or text[:max_chars]
 
 
-def _fit_keywords_to_byte_limit(keywords: str, max_bytes: int) -> str:
-    """Drops trailing comma-separated terms — never edits or invents a term —
-    until the string fits Apple's UTF-8 byte cap.
-
-    LLMs count UTF-8 bytes unreliably (non-ASCII chars cost 2-4 bytes each), so
-    the repair loop kept regenerating a fresh keyword list each attempt and
-    landing over the limit by a different amount every time instead of
-    converging. This makes the 100-byte cap deterministic instead of
-    probabilistic, the same way the normalizer node handles other
-    mechanically-decidable fields.
-    """
-    if len(keywords.encode("utf-8")) <= max_bytes:
-        return keywords
-    terms = keywords.split(",")
-    while terms and len(",".join(terms).encode("utf-8")) > max_bytes:
-        terms.pop()
-    return ",".join(terms)
-
-
 def _validate_content(data, concept: dict | None = None) -> tuple[dict, Findings]:
     if not isinstance(data, dict):
-        return {}, [semantic.Finding("agent1_content", "not_object", "expected a JSON object")]
+        return {}, [semantic.Finding("agent2_content", "not_object", "expected a JSON object")]
     findings: Findings = []
     concept = concept or {}
     # The purchase disclosure is appended AFTER validation, and its length is
@@ -172,75 +225,109 @@ def _validate_content(data, concept: dict | None = None) -> tuple[dict, Findings
     for key in _REQUIRED_CONTENT:
         if not isinstance(data.get(key), str) or not data.get(key):
             findings.append(semantic.Finding(f"content.{key}", "missing", f"{key} missing or empty"))
-    # promotionalText is free-form prose the model routinely overshoots and, like
-    # keywords, cannot regenerate its way under the cap (211 -> 187 -> 249, never
-    # converging). Fit it deterministically here — sentence-trim, never invent —
-    # so a length overshoot never halts manufacture. description/whatsNew are NOT
-    # auto-trimmed: description carries the appended purchase disclosure (cutting
-    # it would drop legally-required terms) and both have a 4000-char budget the
-    # model effectively never hits.
-    # name and subtitle join it, and they are the expensive ones. A live deploy hit
-    # "content.subtitle: 36 chars > 30 char limit" and paid 618.9s to regenerate the
-    # ENTIRE 4000-character description because a 30-char field was six over. The
-    # prompt has told the model to aim for 26 since day one (prompts.py) and it
-    # wrote 36 anyway — character counting is not something an LLM does reliably, so
-    # asking it more insistently only changes how often it is wrong, never whether.
-    #
-    # Trimming these two is also cheap in quality terms: the aggregator takes `name`
-    # from the registered app_name, and Agent-4a rewrites `subtitle` from
-    # SERP-verified terms, so both of Agent-1's values are fallbacks. A fallback
-    # trimmed at a word boundary beats one that costs a full regeneration.
-    trimmed = set()
-    for _field, _cap in (("promotionalText", limits.PROMOTIONAL_TEXT_MAX_CHARS),
-                         ("name", limits.NAME_MAX_CHARS),
-                         ("subtitle", limits.SUBTITLE_MAX_CHARS)):
-        if isinstance(data.get(_field), str):
-            fitted = _fit_text_to_char_limit(data[_field], _cap)
-            if fitted != data[_field]:
-                trimmed.add(_field)
-            data[_field] = fitted
+    # promotionalText is free-form prose the model routinely overshoots and cannot
+    # regenerate its way under the cap (211 -> 187 -> 249, never converging). Fit
+    # it deterministically here — sentence-trim, never invent — so a length
+    # overshoot never halts manufacture. A live deploy once paid 618.9s to
+    # regenerate an entire 4000-character description because a short field was
+    # six characters over; character counting is not something an LLM does
+    # reliably, so asking more insistently only changes how often it is wrong.
+    trimmed: dict[str, int] = {}          # field -> length the model wrote, before the cut
+    if isinstance(data.get("promotionalText"), str):
+        fitted = _fit_text_to_char_limit(data["promotionalText"],
+                                         limits.PROMOTIONAL_TEXT_MAX_CHARS)
+        if fitted != data["promotionalText"]:
+            trimmed["promotionalText"] = len(data["promotionalText"])
+        data["promotionalText"] = fitted
+    # description is the field whose cap is DYNAMIC: the appended purchase
+    # disclosure is reserved out of the 4000, so an IAP app's real ceiling is
+    # 4000 - block_reserve (3588 for a 2-sub + 1-IAP app), a number the model is
+    # never shown and cannot count to anyway. Trim it sentence-first exactly like
+    # promotionalText; the disclosure is appended AFTER this, into the room
+    # reserved for it, so cutting the model's own prose never touches a
+    # legally-required term.
+    if isinstance(data.get("description"), str):
+        _desc_cap = limits.DESCRIPTION_MAX_CHARS - block_reserve
+        fitted = _fit_text_to_char_limit(data["description"], _desc_cap)
+        if fitted != data["description"]:
+            trimmed["description"] = len(data["description"])
+        data["description"] = fitted
+    # Deterministic first, repair only for what a machine cannot fix. Order is
+    # load-bearing: normalise, drop what the name and subtitle already rank for,
+    # then trim to the byte cap — trimming first discards terms the drop was
+    # about to make room for.
+    dropped: list[str] = []
+    if isinstance(data.get("keywords"), str):
+        normalized = _normalize_keywords(data["keywords"])
+        kept = _drop_keywords_already_ranked(normalized, data.get("name", ""),
+                                             data.get("subtitle", ""))
+        data["keywords"] = fit_keywords_to_byte_limit(kept, limits.KEYWORDS_MAX_BYTES)
+        dropped = [t for t in normalized.split(",") if t and t not in kept.split(",")]
+    # Apple treats keyword lists in metadata as a violation (App Review 2.3.7),
+    # and a reader skims a phrase. One separator is normal ASO copy ("Screen
+    # Light, SOS & Strobe"); two with no connecting word is a CSV.
+    for _field in ("name", "subtitle"):
+        if isinstance(data.get(_field), str) and _reads_as_a_list(data[_field]):
+            findings.append(semantic.Finding(
+                f"content.{_field}", "keyword_list",
+                f"{data[_field]!r} is a list of keywords, not a phrase — Apple rejects "
+                f"keyword lists in metadata (App Review 2.3.7). Write it as readable "
+                f"English, e.g. 'Run Tracker: GPS Pace' rather than 'Run, GPS, Pace'"))
     for key, max_chars in _CONTENT_LIMITS.items():
         if isinstance(data.get(key), str):
             eff_max = max_chars - block_reserve if key == "description" else max_chars
             findings += semantic.check_curse_words(f"content.{key}", data[key])
             findings += semantic.check_char_limit(f"content.{key}", data[key], eff_max)
+            # Banned vague filler ("seamless", "game-changer"). Skipped on
+            # reviewNotes: it is private to Apple's reviewer, never published, so
+            # a filler word there is not worth a full regeneration of every field.
+            if key != "reviewNotes":
+                findings += semantic.check_banned_words(f"content.{key}", data[key])
             # Backstop, not the primary defence: yaml_io scrubs every parsed string
             # through semantic.scrub, so this can only fire if a value reached the
             # validator without going through parse_json.
             findings += semantic.check_llm_noise(f"content.{key}", data[key])
-    if isinstance(data.get("keywords"), str):
-        # Strip redundant terms first — it frees byte budget, so the subsequent
-        # byte-fit drops fewer (if any) trailing terms. Stripped against the
-        # REGISTERED name as well as the generated one, because the registered name
-        # is what the aggregator actually ships.
-        data["keywords"] = _strip_redundant_keywords(
-            data["keywords"], concept.get("app_name", ""), data.get("name", ""),
-            data.get("subtitle", ""), data.get("promotionalText", ""))
-        data["keywords"] = _fit_keywords_to_byte_limit(data["keywords"], limits.KEYWORDS_MAX_BYTES)
-        findings += semantic.check_curse_words("content.keywords", data["keywords"])
+    # Apple's caps are a ceiling; leaving them half-spent forfeits page real
+    # estate. Checked ONLY on fields the trim above did not touch: a trimmed field
+    # is short because we cut it, and failing the model for our own cut would loop
+    # it forever.
+    if isinstance(data.get("keywords"), str) and data["keywords"].strip():
         findings += semantic.check_keywords_bytes("content.keywords", data["keywords"])
-    # No word may appear in two of name / subtitle / keywords / promotionalText.
-    # Apple indexes the first three as ONE bag and builds query combinations across
-    # them, so a repeat costs a ranking slot and buys nothing; promotionalText
-    # renders directly above the description, where a repeat is duplicated visible
-    # copy. keywords cannot fire here — the strip above already removed every
-    # collision — so what is left is prose only the model can rewrite.
+        findings += semantic.check_budget_use(
+            "content.keywords", data["keywords"], limits.KEYWORDS_MIN_BYTES,
+            limits.KEYWORDS_MAX_BYTES, unit="bytes")
+    # Apple indexes name + subtitle + keywords as ONE bag, so a word in two of
+    # them buys no extra query. The keyword collisions are already gone (dropped
+    # above); what reaches here is prose only the model can rewrite.
     findings += semantic.check_field_overlap(
-        {**{k: data.get(k, "") for k in semantic.OVERLAP_FIELDS},
-         "name": concept.get("app_name") or data.get("name", "")},
-        prefix="content.")
-    # Apple's caps are a ceiling; leaving them half-spent forfeits search surface
-    # and page real estate. Checked ONLY on fields the trim above did not touch: a
-    # trimmed field is short because we cut it, and failing the model for our own
-    # cut would loop it forever. keywords are exempt — the ASO top-up fills that
-    # budget by machine, from the verified table, so the model never has to.
+        {k: data.get(k, "") for k in RANKED_FIELDS}, prefix="content.")
     for _field, _floor, _cap in (
+            ("name", limits.NAME_MIN_CHARS, limits.NAME_MAX_CHARS),
             ("subtitle", limits.SUBTITLE_MIN_CHARS, limits.SUBTITLE_MAX_CHARS),
             ("promotionalText", limits.PROMOTIONAL_TEXT_MIN_CHARS, limits.PROMOTIONAL_TEXT_MAX_CHARS),
             ("description", limits.DESCRIPTION_MIN_CHARS, limits.DESCRIPTION_MAX_CHARS)):
         if _field not in trimmed and isinstance(data.get(_field), str) and data[_field].strip():
             findings += semantic.check_budget_use(
                 f"content.{_field}", data[_field], _floor, _cap)
+        elif _field in trimmed and len(data.get(_field) or "") < _floor:
+            # The cut is ours, but the overshoot that forced it is the model's, and
+            # here the two combine into a field that ships under its floor. Blaming
+            # the model for a trim that still cleared the floor is the loop the skip
+            # exists to prevent; this is the other case, and it says both numbers so
+            # the fix is one rewrite, not a guess.
+            findings.append(semantic.Finding(
+                f"content.{_field}", "trimmed_below_floor",
+                f"{trimmed[_field]} chars was over the {_cap} cap, and trimming it at a "
+                f"word boundary left only {len(data[_field])} - under the {_floor} minimum. "
+                f"Write it between {_floor} and {_cap} characters so nothing is cut"))
+    if dropped and any(f.field == "content.keywords" for f in findings):
+        # Without this the model is told its 100-byte list is "only 74 of 100
+        # bytes used" and cannot account for the gap, so it re-sends the same list.
+        findings.append(semantic.Finding(
+            "content.keywords", "auto_dropped",
+            f"{len(dropped)} of your keywords were removed automatically because the "
+            f"name or subtitle already ranks for them ({', '.join(dropped)}) — replace "
+            f"them with different terms"))
     findings += age_rating.validate_age_rating("content.ageRating", data.get("ageRating"))
     # Append only once findings are gathered on the model's own text. The append
     # is idempotent, so a repair-loop retry never stacks two blocks.
@@ -255,14 +342,33 @@ def _validate_content(data, concept: dict | None = None) -> tuple[dict, Findings
     return data, findings
 
 
-def make_agent1_content(client: LLMClient, max_attempts: int, temperature: float | None = None):
+def make_agent1_content(client: LLMClient, max_attempts: int, temperature: float | None = None,
+                        name_ready=None):
+    """`name_ready` is resolved with the app name the moment there is one — or with
+    None if there never is. App creation needs a name before manufacture as a
+    whole finishes, and the alternative is the working title in input.app.name.
+    Resolved on BOTH paths: an unresolved waiter would hang provisioning behind a
+    failed agent."""
+    def publish(value: str | None) -> None:
+        if name_ready is not None and not name_ready.done():
+            name_ready.set_result(value)
+
     async def node(state: "ManufactureState") -> dict:
         concept = state["concept"]
-        value, feedback = await run_agent(
-            client, "agent1_content", AGENT1_CONTENT, build_content_user(concept),
-            temperature, max_attempts,
-            lambda data: _validate_content(data, concept))
+        try:
+            value, feedback = await run_agent(
+                client, "agent1_content", AGENT2_CONTENT, build_content_user(concept),
+                temperature, max_attempts,
+                lambda data: _validate_content(data, concept))
+        except BaseException:
+            publish(None)
+            raise
         if value is None:
+            publish(None)
             return {"findings": [semantic.Finding("agent1_content", "repair_exhausted", feedback or "")]}
+        publish(value.get("name"))
+        log.info("agent1_content: name=%r subtitle=%r keywords=%d/%d bytes",
+                 value.get("name"), value.get("subtitle"),
+                 len(value.get("keywords", "").encode("utf-8")), limits.KEYWORDS_MAX_BYTES)
         return {"content": value}
     return node

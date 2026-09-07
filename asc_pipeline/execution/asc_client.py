@@ -89,6 +89,17 @@ def _error_details(body: str) -> str:
     return " | ".join(p for p in parts if p) or body[:500]
 
 
+def _error_code(body: str) -> str:
+    """The first error's Apple `code` (e.g. 'ENTITY_ERROR.ATTRIBUTE.INVALID.DUPLICATE'),
+    or "" if the body is not the standard error shape. The code is the stable
+    machine token to branch on — the human `detail` text is not."""
+    try:
+        errors = _json.loads(body).get("errors", [])
+    except (ValueError, AttributeError):
+        return ""
+    return (errors[0].get("code") or "") if errors else ""
+
+
 # Apple 409s a POST /v1/appStoreReviewDetails that lacks any of these (and demo
 # credentials when demoAccountRequired is true). Mapped to their input field names
 # so a blocker points at the exact key to fill.
@@ -135,7 +146,15 @@ class AscApiError(RuntimeError):
     def __init__(self, status: int, body: str):
         super().__init__(f"ASC API {status}: {_error_details(body)}")
         self.status = status
+        self.code = _error_code(body)
         self.retriable = status == 429 or status in SERVER_ERROR_STATUSES
+
+    def is_name_duplicate(self) -> bool:
+        """Apple rejects an App Store name already taken (by any account) with a
+        409 whose code carries DUPLICATE (documented 'DUPLICATE.DIFFERENT_ACCOUNT').
+        The name-fallback ladder swallows only THIS 409; every other conflict still
+        halts, so a real problem is never hidden behind a silent name swap."""
+        return self.status == 409 and "DUPLICATE" in (self.code or "").upper()
 
 
 class AscClient:

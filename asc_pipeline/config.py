@@ -1,14 +1,31 @@
 """Central configuration, loaded from environment / .env.
 
-No secret is hardcoded. `load_config()` reads .env (python-dotenv) then the
-process environment, and validates with a Pydantic v2 model. Secrets are held
-in pydantic SecretStr and redacted by `redacted()` for safe logging.
+No secret is hardcoded. `load_config()` reads the .env FILE (python-dotenv's
+`dotenv_values`, which returns a plain mapping and mutates nothing), falls back
+to the process environment for anything the file does not set, and validates
+with a Pydantic v2 model. Secrets are held in pydantic SecretStr and redacted by
+`redacted()` for safe logging.
+
+Nothing here writes to os.environ, and that is the load-bearing part.
+`load_dotenv()` both mutates the process environment AND refuses to override an
+already-set variable, so a long-lived process (the dashboard) that called this
+once pinned the first values it ever read and kept serving them after the file
+changed — saves appeared not to take, and runs used config nobody could see any
+more. Three separate call sites had grown their own override workarounds for
+that. Reading the file into a local mapping each time removes the cause, and the
+workarounds are gone.
+
+Precedence stays conventional — a real environment variable overrides the file —
+because that is how a caller deliberately forces a setting on a child process
+(the dashboard spawns runs with APPLE_SESSION_CAPTURE=0 so a headless deploy can
+never open a Chrome window nobody can see). Inverting it would let a .env key
+silently defeat that. With the pollution gone, os.environ only ever holds what
+someone actually exported, so this ordering is now safe as well as standard.
 
 Grouped by the subsystem that consumes each value:
   ASC_*      -> auth/jwt_token.py (ES256 JWT) and deploy/asc_client.py
-  NVIDIA_*   -> llm/pool.py and the concrete LLM client
-  LLM_*      -> manufacture/graph.py (repair attempts, agent temperatures)
-  ASO_*      -> generation/aso_keywords.py (Agent-4 keyword harvest budget)
+  NVIDIA_*   -> llm/pool.py + llm/nvidia_client.py — every agent
+  LLM_*      -> settings both clients share (timeout, retries, repair attempts)
   JOB_*      -> deploy/jobs.py (durable store)
   DEPLOY_*   -> deploy/state_machine.py
   POLL_*     -> the appVersionState poller
@@ -23,9 +40,9 @@ from pathlib import Path
 from pydantic import BaseModel, SecretStr, field_validator
 
 try:
-    from dotenv import load_dotenv
+    from dotenv import dotenv_values
 except ImportError:  # pragma: no cover
-    load_dotenv = None
+    dotenv_values = None
 
 
 class Config(BaseModel):
@@ -43,25 +60,27 @@ class Config(BaseModel):
     asc_backoff_cap_seconds: float = 60.0   # ceiling for the doubling 429 backoff
     asc_server_error_delay: float = 3.0     # pause before retrying a 500/502/503/504
 
-    # --- NVIDIA NIM key pool (llm/pool.py) ---
-    nvidia_api_keys: list[SecretStr]       # 1..N keys; each key = 40 RPM ceiling
-    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
-    nvidia_model: str = "meta/llama-3.1-70b-instruct"  # must support guided_json/structured output
+    # --- NVIDIA NIM: every agent (llm/pool.py) ---
+    # OpenAI-compatible chat completions. One provider, one model, one key pool:
+    # the agents write from the input they are given, so nothing here needs a
+    # search product, and the model IS named and the temperature IS ours.
+    nvidia_api_key: SecretStr = SecretStr("")  # one key, shared by Agent-2 and Agent-3
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"      # default; NVIDIA's hosted NIM endpoint
+    # Required from .env, never defaulted: a default here silently substitutes a
+    # different model than the operator configured, which is how every logged run
+    # stayed on an old model after the .env had been switched.
+    nvidia_model: str = ""
     nvidia_rpm: int = 40
     nvidia_max_inflight: int | None = None
     nvidia_cooldown_seconds: float = 5.0
     nvidia_max_wait_seconds: float = 120.0
     nvidia_breaker_threshold: int = 5
-    # Per-request read timeout (seconds). Reasoning models (e.g. step-3.7) emit
-    # thinking tokens before the answer, so a completion can take far longer than a
-    # normal instruct model. This is the per-chunk read timeout on the streamed
-    # response; 0 (the default) means "no read timeout — wait as long as the model
-    # needs". Set a positive number of seconds only if you want to bound the wait.
+    # Per-agent sampling on the NVIDIA side. Privacy is a legal declaration mapped
+    # to a fixed enum list, so it is sampled at 0; content is prose.
+    llm_temperature_content: float = 0.7       # Agent-1 Content
+    llm_temperature_privacy: float = 0.0       # Agent-3 Privacy
+
     llm_request_timeout: float = 0.0
-    # Cap on generated tokens per completion. None = provider default, which for
-    # a reasoning model's thinking budget can be large enough to blow past
-    # llm_request_timeout on nearly every call. Set once you know how many
-    # tokens your actual field JSON needs.
     llm_max_tokens: int | None = None
     # Backoff before retrying a transport error (ReadTimeout, ConnectError) —
     # doubles each attempt, capped, so identical retries aren't fired back-to-back.
@@ -70,43 +89,6 @@ class Config(BaseModel):
 
     # --- Manufacture behavior (manufacture/graph.py) ---
     llm_max_attempts: int = 3              # per-field repair-loop cap before halt-to-human
-    llm_temperature_content: float = 0.7   # Agent-1 content generator
-    llm_temperature_privacy: float = 0.0   # Agent-2 privacy mapper (LLM, temp 0 for stable token mapping)
-    llm_temperature_aso: float = 0.4       # Agent-4a ASO writer (packing verified terms, not inventing copy)
-    # Agent-4a copies one entry from a pre-ranked shortlist and writes ~30 characters
-    # of subtitle. That is selection, not reasoning, and a reasoning model bills its
-    # full chain of thought for it — 843s on stepfun-ai/step-3.7-flash in a live run,
-    # longer than Agent-1 spent writing the whole 4000-char description. Point this at
-    # a fast instruct model and Agent-1 keeps the reasoning model for prose. Empty =
-    # use NVIDIA_MODEL for both.
-    aso_writer_model: str = ""
-
-    # --- ASO_* : Agent-4 keyword harvest (generation/aso_keywords.py) ---------
-    # Every value here is a latency knob. Raising cap/anchors buys keyword recall
-    # and costs wall clock on manufacture's critical path; aso_timeout_seconds is
-    # the hard ceiling that cost can ever reach before the run falls back to
-    # Agent-1's own keywords.
-    aso_enabled: bool = True
-    aso_concurrency: int = 8               # simultaneous iTunes requests; >12 starts drawing 403s
-    aso_timeout_seconds: float = 45.0      # hard deadline for the whole harvest, then fall back
-    # Measured live on the same description: cap 24 -> 15 keywords in 5.3s, cap 48 ->
-    # 23 keywords in 6.3s. The extra second buys the terms that actually fill the
-    # 100-byte field — `blocker` (popularity 64, difficulty 6,078, EASY) and
-    # `incognito` (57) were both invisible at 24. An E2E run at 24 shipped a 40-byte
-    # keyword field because the harvest had no vocabulary left after the name and
-    # subtitle took their share.
-    aso_cap: int = 48                      # candidates put through reverse-SERP verification
-    aso_apps_per_seed: int = 12            # competitors pulled per seed (vocabulary breadth)
-    aso_anchors: int = 3                   # seeds alphabet-expanded for demand-side long-tail
-    aso_subtitle_apps: int = 10            # competitor product pages fetched for their subtitles
-    # OFF by default: the seed call is one full generation on manufacture's critical
-    # path (164s and 594s measured on stepfun-ai/step-3.7-flash), against ~1-2s for
-    # the heuristic seeder — which is autocomplete-validated against Apple, so word
-    # sense is settled by the store, not by grammar. Its edge is messy human input
-    # (typos, compounds); Agent-1's description is already clean prose.
-    aso_seed_llm: bool = False
-    aso_cache_dir: str = "output/aso/cache"
-    aso_cache_ttl_hours: int = 168         # 7 days; a re-run inside the TTL does zero HTTP
 
     # --- Deploy durable store + runner ---
     job_db_path: str = "asc_jobs.db"       # sqlite path, or a Postgres DSN in production
@@ -148,71 +130,153 @@ class Config(BaseModel):
             raise ValueError("asc_token_duration must be 1..1200 (Apple max is 1200s)")
         return v
 
-    @field_validator("nvidia_api_keys")
-    @classmethod
-    def _at_least_one_key(cls, v: list[SecretStr]) -> list[SecretStr]:
-        if not v:
-            raise ValueError("at least one NVIDIA API key is required")
-        return v
+    def nvidia_key_plain(self) -> str:
+        return self.nvidia_api_key.get_secret_value()
 
-    def nvidia_keys_plain(self) -> list[str]:
-        return [k.get_secret_value() for k in self.nvidia_api_keys]
 
     def validate_runtime(self) -> None:
         """Checks that only make sense at run time (file must exist, etc.)."""
         if not Path(self.asc_p8_path).is_file():
             raise FileNotFoundError(f"ASC_P8_PATH does not exist: {self.asc_p8_path}")
 
+    @staticmethod
+    def _fingerprint(key: str) -> str:
+        """Enough of a key to tell WHICH credential is loaded, never enough to use
+        it. The vendor prefix is the part that actually distinguishes them."""
+        return f"{key[:8]}...{key[-4:]}" if key else "(none)"
+
+
+    def nvidia_key_fingerprint(self) -> str:
+        return self._fingerprint(self.nvidia_key_plain())
+
+    def config_warnings(self) -> list[str]:
+        """Configuration that loads but cannot run, named exactly and with the fix.
+
+        Not raised, because each one is loadable — surfaced instead by every place
+        that shows config (the CLI banner at startup, the dashboard's /api/config)
+        so one definition serves both rather than each growing its own copy.
+        Every message must name the offending value and the box to change: this
+        text is the whole of what an operator gets before a run 401s minutes in.
+        """
+        out = []
+        nv = self.nvidia_key_plain()
+        if not nv:
+            out.append(
+                "NVIDIA_API_KEY is empty. Agent-2 (content) and Agent-3 (privacy) run on "
+                "NVIDIA, so a run halts at manufacture without it.")
+        elif is_url(nv):
+            out.append(
+                "NVIDIA_API_KEY holds a URL, not a key — the endpoint belongs in "
+                "NVIDIA_BASE_URL. Paste the nvapi- key into 'Agent-2/3 API key'.")
+        elif not nv.startswith("nvapi-"):
+            out.append(
+                f"NVIDIA_API_KEY is not an NVIDIA key (starts {nv[:6]!r}) — NVIDIA answers "
+                f"it with 401. Paste a key that starts 'nvapi-' into 'Agent-2/3 key' below.")
+        bad_nv_url = endpoint_problem(self.nvidia_base_url, "NVIDIA_BASE_URL",
+                                      NVIDIA_DEFAULT_URL)
+        if bad_nv_url:
+            out.append(bad_nv_url)
+        if not self.nvidia_model:
+            out.append(
+                "NVIDIA_MODEL is empty. It is the whole model choice for Agent-2 and "
+                "Agent-3, and the endpoint rejects a request without it.")
+        return out
+
     def redacted(self) -> dict:
         d = self.model_dump()
         d["asc_issuer_id"] = "***"
-        d["nvidia_api_keys"] = [f"***({len(self.nvidia_api_keys)} keys)"]
+        d["nvidia_api_key"] = "***"
         return d
 
 
-def _split_keys(raw: str | None) -> list[str]:
-    # Tolerate users wrapping keys in quotes, e.g. "k1","k2" or 'k1', 'k2'.
-    return [k.strip().strip('"').strip("'") for k in (raw or "").split(",") if k.strip().strip('"').strip("'")]
+# An API key pasted into an endpoint box is the mistake this guards: the value
+# then reaches a log line, a dashboard page and an exception message, all of
+# which are places a key must never appear.
+_KEY_PREFIXES = ("nvapi-", "pplx-", "sk-", "Bearer ")
 
 
-def _raw_env_value(env_path: str | os.PathLike, key: str) -> str | None:
-    """Read a variable's raw value straight from the .env file. Used as a fallback
-    because python-dotenv silently drops a quoted comma-list like KEY="a","b"."""
-    try:
-        for line in Path(env_path).read_text().splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and line.startswith(f"{key}="):
-                return line.partition("=")[2]
-    except OSError:
+def looks_like_key(value: str) -> bool:
+    return (value or "").strip().startswith(_KEY_PREFIXES)
+
+
+def redact_key_like(value: str) -> str:
+    """A config value safe to print. A key-shaped value comes back fingerprinted,
+    never whole — this is called on every endpoint before it is logged or served,
+    because an endpoint field is exactly where a mistyped key ends up."""
+    v = (value or "").strip()
+    if not v:
+        return "(unset)"
+    if looks_like_key(v):
+        return f"{v[:8]}...{v[-4:]}"          # fingerprint only, never the key
+    return v
+
+
+def is_url(value: str) -> bool:
+    return (value or "").strip().lower().startswith(("http://", "https://"))
+
+
+def endpoint_problem(url: str, env_key: str, default: str) -> str | None:
+    """The one-line reason `url` cannot be an endpoint, or None. Shared by the
+    startup banner, the dashboard and the client builders so all three name the
+    same .env line and the same fix."""
+    if is_url(url):
         return None
-    return None
+    fix = (f"Set {env_key} to {default}, or delete the line to use that default.")
+    if looks_like_key(url):
+        key_env = env_key.replace("_BASE_URL", "_API_KEY")
+        return (f"{env_key} holds an API key ({redact_key_like(url)}), not a URL — "
+                f"that value belongs in {key_env}. {fix}")
+    return f"{env_key} is not a URL ({redact_key_like(url)}) — it needs an http:// or https:// scheme. {fix}"
 
 
-_APP_HOME = Path.home() / ".asc-pipeline"
+NVIDIA_DEFAULT_URL = "https://integrate.api.nvidia.com/v1"
 
 
-_REQUIRED_KEYS = ("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_P8_PATH")
+def _key(raw: str | None) -> str:
+    # Tolerate a key pasted with surrounding quotes.
+    return (raw or "").strip().strip('"').strip("'")
 
 
-def load_config(env_path: str | os.PathLike = _APP_HOME / ".env") -> Config:
+# THE config directory, defined once. __main__ and the dashboard import this
+# rather than recomputing it; three independent copies of `Path.home() /
+# ".asc-pipeline"` is how the dashboard ended up reading a different .env, a
+# different runs/ and a different output/ than the pipeline wrote to.
+APP_HOME = Path.home() / ".asc-pipeline"
+
+OUTPUT_DIR = Path(__file__).resolve().parents[1] / "output"
+
+# The endpoint and the preset are the whole model decision, so both are required
+# and neither is defaulted: it must live in .env and nowhere else, and a missing
+# entry has to fail loudly here rather than quietly resolve to a preset nobody chose.
+# NVIDIA_MODEL is the whole model decision and is never defaulted — a default
+# here silently substitutes a different model than the operator configured. The
+# endpoint is NOT here: there is one URL that accepts this request shape, so it
+# defaults in code and a .env line only has to exist to point somewhere else. The
+# API key is not here either: an input-only command (validate-input,
+# import-console) never calls a model, so a missing key fails in
+# build_nvidia_client instead.
+_REQUIRED_KEYS = ("ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_P8_PATH", "NVIDIA_MODEL")
+
+
+def load_config(env_path: str | os.PathLike = APP_HOME / ".env") -> Config:
     env_path = Path(env_path)
     env_file_found = env_path.is_file()
-    if load_dotenv is not None and env_file_found:
-        load_dotenv(env_path)
-    e = os.environ
+    file_values = {}
+    if dotenv_values is not None and env_file_found:
+        file_values = {k: v for k, v in dotenv_values(env_path).items() if v is not None}
+    e = {**file_values, **os.environ}
     missing = [k for k in _REQUIRED_KEYS if not e.get(k)]
     if missing:
         raise RuntimeError(
             f"missing required env var(s) {', '.join(missing)}. "
             f"Checked .env at {env_path} (found: {env_file_found}, "
-            f"dotenv installed: {load_dotenv is not None}). "
+            f"dotenv installed: {dotenv_values is not None}). "
             "Either the file isn't at that path on this machine, python-dotenv "
             "isn't installed in this interpreter, or the key isn't actually set in it."
+            + (" PERPLEXITY_* keys are no longer read at all: every agent runs on the "
+               "NVIDIA model now. Set NVIDIA_API_KEY and NVIDIA_MODEL."
+               if any(k.startswith("PERPLEXITY_") for k in e) else "")
         )
-    # If dotenv dropped/mangled the keys (quoted comma-list), read them raw.
-    nvidia_keys_raw = e.get("NVIDIA_API_KEYS")
-    if not _split_keys(nvidia_keys_raw):
-        nvidia_keys_raw = _raw_env_value(env_path, "NVIDIA_API_KEYS") or nvidia_keys_raw
     return Config(
         asc_key_id=e["ASC_KEY_ID"],
         asc_issuer_id=e["ASC_ISSUER_ID"],
@@ -223,33 +287,24 @@ def load_config(env_path: str | os.PathLike = _APP_HOME / ".env") -> Config:
         asc_max_retries=int(e.get("ASC_MAX_RETRIES", 5)),
         asc_backoff_cap_seconds=float(e.get("ASC_BACKOFF_CAP_SECONDS", 60.0)),
         asc_server_error_delay=float(e.get("ASC_SERVER_ERROR_DELAY", 3.0)),
-        nvidia_api_keys=_split_keys(nvidia_keys_raw),
-        nvidia_base_url=e.get("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
-        nvidia_model=e.get("NVIDIA_MODEL", "meta/llama-3.1-70b-instruct"),
+        nvidia_api_key=_key(e.get("NVIDIA_API_KEY")),
+        nvidia_base_url=e.get("NVIDIA_BASE_URL",
+                              "https://integrate.api.nvidia.com/v1").strip(),
+        # Indexed, not .get(): _REQUIRED_KEYS has proved it is set, and a fallback
+        # here would reintroduce the silent model substitution.
+        nvidia_model=e["NVIDIA_MODEL"].strip(),
         nvidia_rpm=int(e.get("NVIDIA_RPM", 40)),
         nvidia_max_inflight=int(e["NVIDIA_MAX_INFLIGHT"]) if e.get("NVIDIA_MAX_INFLIGHT") else None,
         nvidia_cooldown_seconds=float(e.get("NVIDIA_COOLDOWN_SECONDS", 5.0)),
         nvidia_max_wait_seconds=float(e.get("NVIDIA_MAX_WAIT_SECONDS", 120.0)),
         nvidia_breaker_threshold=int(e.get("NVIDIA_BREAKER_THRESHOLD", 5)),
+        llm_temperature_content=float(e.get("LLM_TEMPERATURE_CONTENT", 0.7)),
+        llm_temperature_privacy=float(e.get("LLM_TEMPERATURE_PRIVACY", 0.0)),
         llm_request_timeout=float(e.get("LLM_REQUEST_TIMEOUT", 0.0)),
         llm_max_tokens=int(e["LLM_MAX_TOKENS"]) if e.get("LLM_MAX_TOKENS") else None,
         llm_retry_backoff_seconds=float(e.get("LLM_RETRY_BACKOFF_SECONDS", 2.0)),
         llm_retry_backoff_cap_seconds=float(e.get("LLM_RETRY_BACKOFF_CAP_SECONDS", 30.0)),
         llm_max_attempts=int(e.get("LLM_MAX_ATTEMPTS", 3)),
-        llm_temperature_content=float(e.get("LLM_TEMPERATURE_CONTENT", 0.7)),
-        llm_temperature_privacy=float(e.get("LLM_TEMPERATURE_PRIVACY", 0.0)),
-        llm_temperature_aso=float(e.get("LLM_TEMPERATURE_ASO", 0.4)),
-        aso_writer_model=e.get("ASO_WRITER_MODEL", ""),
-        aso_enabled=e.get("ASO_ENABLED", "1") not in ("0", "false", "False"),
-        aso_concurrency=int(e.get("ASO_CONCURRENCY", 8)),
-        aso_timeout_seconds=float(e.get("ASO_TIMEOUT_SECONDS", 45.0)),
-        aso_cap=int(e.get("ASO_CAP", 48)),
-        aso_apps_per_seed=int(e.get("ASO_APPS_PER_SEED", 12)),
-        aso_anchors=int(e.get("ASO_ANCHORS", 3)),
-        aso_subtitle_apps=int(e.get("ASO_SUBTITLE_APPS", 10)),
-        aso_seed_llm=e.get("ASO_SEED_LLM", "0") not in ("0", "false", "False"),
-        aso_cache_dir=e.get("ASO_CACHE_DIR", "output/aso/cache"),
-        aso_cache_ttl_hours=int(e.get("ASO_CACHE_TTL_HOURS", 168)),
         job_db_path=e.get("JOB_DB_PATH", "asc_jobs.db"),
         deploy_max_attempts_per_phase=int(e.get("DEPLOY_MAX_ATTEMPTS_PER_PHASE", 3)),
         poll_interval_seconds=int(e.get("POLL_INTERVAL_SECONDS", 30)),

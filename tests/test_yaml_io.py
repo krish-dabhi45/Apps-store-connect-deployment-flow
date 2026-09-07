@@ -3,7 +3,7 @@
 The load-bearing case is the reasoning model: stepfun-ai/step-3.7-flash streams
 its chain of thought in `delta.content` rather than `delta.reasoning_content`, so
 the raw output is ~22KB of thinking prose with the real JSON only at the end.
-Before extraction existed, every Agent-1 call failed to parse and exhausted the
+Before extraction existed, every Agent-2 call failed to parse and exhausted the
 repair loop (3 attempts x ~2min) before halting the whole pipeline.
 """
 

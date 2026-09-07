@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.generation.graph import run_manufacture
+from asc_pipeline.generation.prompts import AGENT2_CONTENT, AGENT3_PRIVACY
 from asc_pipeline.validators.age_rating import default_age_rating
 
 CONCEPT = {
@@ -17,16 +18,19 @@ CONCEPT = {
     "pitch": "fast photo editor",
 }
 
-# A REALISTIC Agent-1 answer, not a stub: the validator now enforces the floors
-# as well as the caps (a half-spent field forfeits search surface) and forbids a
-# word appearing in two of name/subtitle/keywords/promotionalText, so a fixture
-# that is not a shippable listing no longer represents a passing generation.
+# A REALISTIC Agent-1 answer, not a stub: the validator enforces the floors as
+# well as the caps (a half-spent field forfeits search surface and page real
+# estate), so a fixture that is not a shippable listing no longer represents a
+# passing generation. One agent writes all of it.
 CONTENT = {
-    "name": "Acme Photo", "subtitle": "Cut, crop, and relight",
+    "name": "Acme Photo Editor Studio",
+    "subtitle": "Crop, relight, and export",
+    "keywords": ("filter,retouch,exposure,collage,blur,resize,portrait,vintage,"
+                 "frame,sticker,contrast"),
     "description": 'Acme Photo opens a raw shot and gets it ready to post before your coffee goes cold. It runs on the phone, so nothing uploads and nothing waits on a server queue.\n\nFEATURES\n- Lift shadows and pull back blown highlights with one slider each\n- Crop to the sizes Instagram, a print lab, or a passport office expect\n- Batch-apply the same look to a whole roll from a shoot\n- Retouch skin, dust, and sensor spots without leaving a smudge\n- Save a preset once and reach it from the top of the tray every time\n- Export as JPEG, PNG, HEIC, or 16-bit TIFF at any size you name\n\nBuilt for anyone who shoots more than they have time to sort: event photographers clearing a card, sellers listing stock, parents rescuing the one good frame from a burst of forty. Every change is undoable and the original file is never overwritten.',
-    "keywords": "editor,filter,retouch,exposure,collage",
     "promotionalText": "Pick a shot, brighten the shadows, and share it in seconds "
-                       "without waiting on a slow desktop program.",
+                       "without waiting on a slow desktop program that ties you "
+                       "to a machine at home.",
     "whatsNew": "",
     "reviewNotes": "No login required.", "ageRating": default_age_rating(),
 }
@@ -57,7 +61,7 @@ def test_repair_feedback_names_the_failing_field():
     assert "38 chars > 30 char limit" in seen["feedback"]  # reason preserved
 
 
-def test_manufacture_stage_converts_nvidia_error_to_halt():
+def test_manufacture_stage_converts_an_llm_error_to_a_halt():
     """A hard LLM failure escapes run_manufacture as NvidiaError; manufacture_stage
     must convert it to PipelineHalt('manufacture', ...) so both entrypoints exit
     EXIT_MANUFACTURE with a message instead of crashing with a traceback."""
@@ -92,13 +96,14 @@ def test_manufacture_stage_converts_nvidia_error_to_halt():
 
 
 def _agent(system_prompt):
-    # Classify by the real prompt openings in generation/prompts.py: AGENT1_CONTENT
-    # ("You are the developer who built this app…") and AGENT2_PRIVACY ("You map an
-    # app's…"). Anything else is treated as the (pure-code) normalizer, so a
-    # normalizer that regresses into an LLM call trips GoodClient's guard.
-    if system_prompt.startswith("You are the developer who built this app"):
+    # Classify by identity against the real constants in generation/prompts.py,
+    # not by their opening words — a prompt rewrite is a routine change and must
+    # not silently reroute every fake client. Anything else is treated as the
+    # (pure-code) normalizer, so a normalizer that regresses into an LLM call
+    # trips GoodClient's guard.
+    if system_prompt == AGENT2_CONTENT:
         return "content"
-    if system_prompt.startswith("You map an app's"):
+    if system_prompt == AGENT3_PRIVACY:
         return "privacy"
     return "normalizer"
 
@@ -152,7 +157,11 @@ def test_happy_path_builds_submission():
     out = asyncio.run(run_manufacture(GoodClient(), CONCEPT))
     assert out["findings"] == []
     s = out["submission"]
-    assert s["listings"][0]["name"] == "Acme Photo"
+    # One agent wrote all of it.
+    assert s["listings"][0]["name"] == CONTENT["name"]
+    assert s["listings"][0]["subtitle"] == CONTENT["subtitle"]
+    assert s["listings"][0]["keywords"] == CONTENT["keywords"]
+    assert s["listings"][0]["description"] == CONTENT["description"]
     assert s["copyright"] == "(c) 2026 Acme Inc. All rights reserved."
     assert s["releaseType"] == "MANUAL"
     assert s["ageRating"]["violenceRealistic"] == "NONE"
@@ -162,7 +171,7 @@ def test_happy_path_builds_submission():
 
 
 def test_normalizer_never_calls_the_llm():
-    """The Field Normalizer is pure code; only Agent-1 and Agent-2 hit the model."""
+    """The Field Normalizer is pure code; only Agent-1 and Agent-3 hit the model."""
     seen = []
 
     class Counting(GoodClient):
@@ -222,18 +231,18 @@ def test_repair_loop_recovers():
     assert client.calls == 2
 
 
-def test_overlong_subtitle_is_trimmed_without_a_repair_attempt():
+def test_overlong_promotional_text_is_trimmed_without_a_repair_attempt():
     """The 618.9-second bug, pinned.
 
-    A live deploy produced "content.subtitle: 36 chars > 30 char limit" and paid a
-    full regeneration of the entire 4000-character description to fix a 30-char
-    field that was six over. The prompt had already told the model to aim for 26
-    and it wrote 36 anyway — so the cap is enforced in code, not by asking.
+    A live deploy paid a full regeneration of the entire 4000-character
+    description to fix one short field that was a few characters over its cap.
+    The prompt already states the target and the model overshot anyway — so the
+    cap is enforced in code, not by asking again.
     """
-    over = "Track habits and build streaks daily"      # 36 chars, the real value
-    assert len(over) > 30
+    over = CONTENT["promotionalText"] + " " + "x" * 60
+    assert len(over) > 170
 
-    class LongSubtitleClient(GoodClient):
+    class LongPromoClient(GoodClient):
         def __init__(self):
             self.calls = 0
 
@@ -241,19 +250,14 @@ def test_overlong_subtitle_is_trimmed_without_a_repair_attempt():
             if _agent(system_prompt) == "content":
                 self.calls += 1
                 assert repair_feedback is None, "a length overshoot must cost no repair round"
-                return json.dumps({**CONTENT, "subtitle": over, "name": "Y" * 44})
+                return json.dumps({**CONTENT, "promotionalText": over})
             return await super().generate(system_prompt, user_prompt, repair_feedback, temperature)
 
-    client = LongSubtitleClient()
+    client = LongPromoClient()
     out = asyncio.run(run_manufacture(client, CONCEPT, max_attempts=3))
     assert out["findings"] == []
     assert client.calls == 1, f"took {client.calls} LLM calls, must take 1"
-    listing = out["submission"]["listings"][0]
-    assert len(listing["subtitle"]) <= 30
-    assert listing["subtitle"] == "Track habits and build"      # cut at a word boundary
-    # The name comes from the registered app_name anyway, but the trim keeps
-    # Agent-1's own value legal for the fallback path.
-    assert len(listing["name"]) <= 30
+    assert len(out["submission"]["listings"][0]["promotionalText"]) <= 170
 
 
 def test_trimming_never_invents_or_reorders_words():
@@ -273,61 +277,6 @@ def test_repair_exhaustion_halts():
     assert out["submission"] is None
     assert any(f.code == "repair_exhausted" for f in out["findings"])
 
-
-def test_overlong_keywords_are_trimmed_without_a_repair_attempt():
-    """LLMs count UTF-8 bytes unreliably, so a single overlong `keywords` value
-    must be fixed deterministically (dropping trailing terms) rather than
-    burning a repair-loop attempt — the model never even sees a rejection."""
-    long_keywords = ",".join(f"term{i}" for i in range(20))  # well over 100 bytes
-    assert len(long_keywords.encode("utf-8")) > 100
-
-    class LongKeywordsClient(GoodClient):
-        def __init__(self):
-            self.calls = 0
-
-        async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
-            if _agent(system_prompt) == "content":
-                self.calls += 1
-                assert repair_feedback is None, "must not need a repair round for this"
-                return json.dumps({**CONTENT, "keywords": long_keywords})
-            return await super().generate(system_prompt, user_prompt, repair_feedback, temperature)
-
-    client = LongKeywordsClient()
-    out = asyncio.run(run_manufacture(client, CONCEPT, max_attempts=3))
-    assert out["findings"] == []
-    assert client.calls == 1
-    kw = out["submission"]["listings"][0]["keywords"]
-    assert len(kw.encode("utf-8")) <= 100
-    # trimmed from the trailing end, never truncated mid-term
-    assert long_keywords.startswith(kw)
-    assert all(term in long_keywords.split(",") for term in kw.split(","))
-
-
-def test_name_redundant_keyword_is_stripped_not_halted_at_deploy():
-    """Regression: Agent-1 produced name 'Offline QR Barcode Scanner' with a
-    keyword 'offline'. That word-level redundancy was only caught by the deploy
-    Output Validator (a human-halt), never by manufacture — so a 10-minute run
-    dead-ended at the pre-push gate. Manufacture must now drop the redundant
-    keyword deterministically so the submission is clean before deploy."""
-    name = "Offline QR Barcode Scanner"
-    keywords = "qrscanner,barcodescanner,offline,qrreader,scanhistory,noaccount,noads,privacy,fastscanner,qrcode"
-
-    class RedundantKeywordClient(GoodClient):
-        async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
-            if _agent(system_prompt) == "content":
-                assert repair_feedback is None, "must not burn a repair round for a mechanical fix"
-                return json.dumps({**CONTENT, "name": name, "keywords": keywords})
-            return await super().generate(system_prompt, user_prompt, repair_feedback, temperature)
-
-    out = asyncio.run(run_manufacture(RedundantKeywordClient(), CONCEPT, max_attempts=3))
-    assert out["findings"] == []
-    kw = out["submission"]["listings"][0]["keywords"].split(",")
-    assert "offline" not in kw                       # the name-redundant term is gone
-    assert "qrscanner" in kw and "qrcode" in kw      # non-redundant terms are untouched
-
-    # And the deploy-side Output Validator, the gate that used to halt, now passes.
-    from asc_pipeline.validators.semantic import check_keyword_name_redundancy
-    assert check_keyword_name_redundancy("k", name, out["submission"]["listings"][0]["keywords"]) == []
 
 
 def test_agent1_bad_age_rating_enum_is_rejected():
@@ -360,6 +309,31 @@ def test_agent2_maps_privacy_names():
     out = asyncio.run(run_manufacture(PrivacyClient(), concept))
     assert out["findings"] == []
     assert out["submission"]["privacyUsages"][0]["dataType"] == "Email Address"
+
+
+def test_a_keyword_repeating_the_name_is_dropped_not_sent_back_for_a_retry():
+    """Deterministic first, repair only for what a machine cannot fix. A keyword
+    the name or subtitle already ranks for is dropped here; a rejection would cost
+    a full regeneration of the whole listing, description included."""
+    class Redundant(GoodClient):
+        def __init__(self):
+            self.calls = 0
+
+        async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
+            if _agent(system_prompt) == "content":
+                self.calls += 1
+                assert repair_feedback is None, "a mechanical collision must cost no retry"
+                return json.dumps({**CONTENT,
+                                   "keywords": "photo,editor,crop," + CONTENT["keywords"]})
+            return await super().generate(system_prompt, user_prompt, repair_feedback, temperature)
+
+    client = Redundant()
+    out = asyncio.run(run_manufacture(client, CONCEPT, max_attempts=3))
+    assert out["findings"] == [], out["findings"]
+    assert client.calls == 1
+    kw = out["submission"]["listings"][0]["keywords"].split(",")
+    assert not ({"photo", "editor", "crop"} & set(kw))     # already in name/subtitle
+    assert {"filter", "retouch", "collage"} <= set(kw)     # the rest untouched
 
 
 if __name__ == "__main__":
