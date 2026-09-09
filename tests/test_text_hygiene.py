@@ -13,17 +13,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.jobs import Job, Phase, Status
 from asc_pipeline.execution.output_validate import ValidationBlocked, validate_handler
 from asc_pipeline.generation.content_generator import _validate_content
 from asc_pipeline.generation.graph import run_manufacture
 from asc_pipeline.generation.yaml_io import parse_json
-from asc_pipeline.raw_input import Monetization
 from asc_pipeline.validators import limits, semantic
 from asc_pipeline.validators.age_rating import default_age_rating
 
@@ -226,14 +222,6 @@ def test_banned_filler_is_a_finding_and_the_prompt_floors_are_the_validator_floo
                for f in short)
 
 
-if __name__ == "__main__":
-    import sys
-    mod = sys.modules[__name__]
-    for name in [n for n in dir(mod) if n.startswith("test_")]:
-        getattr(mod, name)()
-        print("ok", name)
-
-
 def test_a_measurement_is_not_marketing_filler():
     """"elevation" roots to "elevat", the same as the marketing verb "elevate",
     so the filler check rejected it. For a running, hiking or cycling app that
@@ -294,3 +282,23 @@ def test_the_repair_loop_does_not_forget_what_it_already_fixed():
     assert "banned vague/filler wording: elevate" in prompts[1]
     assert "promotionalText" in prompts[2] and "must not come back" in prompts[2]
     assert "banned vague/filler wording: elevate" in prompts[2]
+
+
+def test_a_name_that_is_a_keyword_list_is_rejected_but_a_subtitle_list_is_not():
+    """A live run shipped the name "Run Tracker, GPS, Pace" — a CSV in the field
+    Apple weights heaviest and treats as metadata stuffing (App Review 2.3.7).
+    The subtitle is exempt on purpose: "Record, transcribe, export" and "Scan,
+    Sign, Send" are ordinary subtitles, and failing them sends the model back for
+    a field that was already right."""
+    _d, findings = _validate_content(_clean_content(name="Run Tracker, GPS, Pace"), CONCEPT)
+    hit = [f for f in findings if f.code == "keyword_list"]
+    assert len(hit) == 1 and hit[0].field == "content.name"
+    assert "App Review 2.3.7" in hit[0].message
+
+    # Ordinary English with commas in it passes, in either field.
+    for name in ("Scanner: Document to PDF", "Crop, relight, and export"):
+        _d, clean = _validate_content(_clean_content(name=name), CONCEPT)
+        assert not [f for f in clean if f.code == "keyword_list"], name
+    _d, subtitle_list = _validate_content(
+        _clean_content(subtitle="Record, transcribe, export"), CONCEPT)
+    assert not [f for f in subtitle_list if f.code == "keyword_list"]

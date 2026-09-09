@@ -156,7 +156,7 @@ _TUNING_MIN_ONE = {
 }
 
 
-# Text knobs that may not be blanked. config.load_config REQUIRES PERPLEXITY_PRESET —
+# Text knobs that may not be blanked. config.load_config REQUIRES NVIDIA_MODEL —
 # the preset IS the model decision, and it must come from .env and nowhere else — so
 # an empty box here would write a .env that fails on every future run, CLI included,
 # with nothing on this page having said so. Same reasoning as the numeric checks.

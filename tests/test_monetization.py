@@ -10,10 +10,6 @@
   - auto-renewable subscriptions without functional Terms/Privacy URLs hard-block
 """
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.generation.content_generator import _validate_content
 from asc_pipeline.generation.disclosure import (
@@ -198,11 +194,3 @@ def test_subscriptions_with_placeholder_url_are_blocked():
 def test_one_time_purchases_need_no_urls():
     pi = _input(monetization={"one_time_purchases": ["credit packs"]})
     assert pi.monetization.has_purchases and not pi.monetization.has_subscriptions
-
-
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("PASS", fn.__name__)
-    print(f"\n{len(fns)} passed")

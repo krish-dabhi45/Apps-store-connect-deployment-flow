@@ -16,6 +16,13 @@ const ROW_HTML = {
     <input class="c-purpose" placeholder="purpose, e.g. analytics">
     <label class="radio"><input type="checkbox" class="c-linked"> linked</label>
     <label class="radio"><input type="checkbox" class="c-track"> tracking</label>`,
+  // Exact App Privacy declaration — Apple's published data-type + purpose names,
+  // pushed to Iris verbatim (privacy.data_types). Server validates the names.
+  dtypes: () => `
+    <input class="d-type" placeholder="Apple data type, e.g. Photos or Videos">
+    <input class="d-purposes" placeholder="Apple purposes, comma-separated, e.g. App Functionality">
+    <label class="radio"><input type="checkbox" class="d-linked"> linked</label>
+    <label class="radio"><input type="checkbox" class="d-track"> tracking</label>`,
   iaps: () => `
     <input class="p-name" placeholder="name (≤30)" maxlength="30">
     <input class="p-id" placeholder="product id, e.g. com.app.removeads">
@@ -104,6 +111,10 @@ $("#release-type").addEventListener("change", (e) =>
   $("#sched-date").classList.toggle("hidden", e.target.value !== "SCHEDULED"));
 $("#price-on").addEventListener("change", (e) =>
   $("#price-fields").classList.toggle("hidden", !e.target.checked));
+// all-territories is the default; typing a subset is what turns it off (the two
+// are mutually exclusive server-side, so never submit both).
+$("#territories").addEventListener("input", (e) =>
+  ($("#all-terr").checked = !e.target.value.trim()));
 
 /* ---------- instant format checks (server stays the authority) ---------- */
 
@@ -143,7 +154,7 @@ function buildInput() {
       privacy_policy_url: v("urls.privacy_policy_url"),
       privacy_choices_url: v("urls.privacy_choices_url"),
     },
-    privacy: { collects_data: c("privacy.collects_data"), collected: [] },
+    privacy: { collects_data: c("privacy.collects_data"), collected: [], data_types: [] },
     review: {
       contact_first_name: v("review.contact_first_name"),
       contact_last_name: v("review.contact_last_name"),
@@ -195,6 +206,16 @@ function buildInput() {
       purpose: r.querySelector(".c-purpose").value.trim(),
       linked_to_user: r.querySelector(".c-linked").checked,
       used_for_tracking: r.querySelector(".c-track").checked,
+    });
+  });
+  rows("dtypes").forEach((r, i) => {
+    r.querySelector(".d-type").dataset.field = `privacy.data_types.${i}.data_type`;
+    r.querySelector(".d-purposes").dataset.field = `privacy.data_types.${i}.purposes`;
+    input.privacy.data_types.push({
+      data_type: r.querySelector(".d-type").value.trim(),
+      purposes: csv(r.querySelector(".d-purposes").value),
+      linked_to_identity: r.querySelector(".d-linked").checked,
+      used_for_tracking: r.querySelector(".d-track").checked,
     });
   });
 
@@ -686,6 +707,12 @@ function importInput(o) {
     r.querySelector(".c-linked").checked = !!it.linked_to_user;
     r.querySelector(".c-track").checked = !!it.used_for_tracking;
   }));
+  (o.privacy?.data_types || []).forEach((it) => addRow("dtypes", (r) => {
+    r.querySelector(".d-type").value = it.data_type || "";
+    r.querySelector(".d-purposes").value = (it.purposes || []).join(", ");
+    r.querySelector(".d-linked").checked = !!it.linked_to_identity;
+    r.querySelector(".d-track").checked = !!it.used_for_tracking;
+  }));
   (o.products?.in_app_purchases || []).forEach((p) => addRow("iaps", (r) => {
     r.querySelector(".p-name").value = p.name || "";
     r.querySelector(".p-id").value = p.product_id || "";
@@ -707,7 +734,10 @@ function importInput(o) {
     r.querySelector(".s-files").value = (s.files || []).join("\n");
   }));
 
+  // The box is derived, never loaded: all_territories is the model default, so
+  // only an explicit subset turns it off (same rule as #dsa above).
   $("#territories").value = (o.availability?.territories || []).join(", ");
+  $("#all-terr").checked = !(o.availability?.territories || []).length;
   $("#sub-plans").value = (o.monetization?.subscription_plans || []).join(", ");
   $("#otp").value = (o.monetization?.one_time_purchases || []).join(", ");
 
@@ -729,6 +759,7 @@ function importInput(o) {
     features: (o.concept?.features || []).length,
     changelog: (o.concept?.changelog || []).length,
     collected: (o.privacy?.collected || []).length,
+    data_types: (o.privacy?.data_types || []).length,
     iaps: (o.products?.in_app_purchases || []).length,
     subs: (o.products?.subscriptions || []).length,
     shots: (o.media?.screenshots || []).reduce((n, s) => n + (s.files || []).length, 0),
@@ -756,7 +787,8 @@ function loadIntoForm(parsed, sourceLabel) {
     ["Loaded", `${s.values} values across ${s.sections} sections`],
   ];
   const lists = [[s.features, "features"], [s.changelog, "changelog entries"],
-    [s.collected, "privacy items"], [s.iaps, "in-app purchases"],
+    [s.collected, "privacy items"], [s.data_types, "exact privacy declarations"],
+    [s.iaps, "in-app purchases"],
     [s.subs, "subscriptions"], [s.shots, "screenshots"]]
     .filter(([n]) => n > 0).map(([n, label]) => `${n} ${label}`);
   if (lists.length) rows.push(["Rows", lists.join(", ")]);

@@ -87,11 +87,12 @@ assert set(CATEGORY_IDS) == set(DATA_TYPE_NAMES), "CATEGORY_IDS out of sync with
 assert set(PURPOSE_IDS) == set(PURPOSE_NAMES), "PURPOSE_IDS out of sync with PURPOSE_NAMES"
 
 
-# The house App Privacy label, merged into EVERY deployment by plan.to_deploy_plan
-# (with_standard below) — it is deliberately not an input field, because every
-# shipped app embeds the same ad SDK regardless of what the app itself does:
+# The house App Privacy label — the ENTIRE label every deployment publishes
+# (plan.to_deploy_plan copies it verbatim into every plan). Deliberately not an
+# input field and nothing is unioned on top: every shipped app embeds the same ad
+# SDK, and per-app additions are what made the published label drift.
 #   Device ID          — Analytics + Third-Party Advertising, not linked, used for tracking
-#   Advertising Data   — Analytics + Third-Party Advertising, linked to identity, used for tracking
+#   Advertising Data   — Analytics + Third-Party Advertising, not linked, used for tracking
 #   Performance Data   — Third-Party Advertising + Analytics, not linked, not used for tracking
 # which renders in App Store Connect as: Identifiers (Device ID, tracking),
 # Usage Data (Advertising Data, tracking), Diagnostics (Performance Data).
@@ -99,37 +100,31 @@ assert set(PURPOSE_IDS) == set(PURPOSE_NAMES), "PURPOSE_IDS out of sync with PUR
 STANDARD_PRIVACY_USAGES: list[dict] = [
     {"dataType": "Device ID", "linkedToIdentity": False, "usedForTracking": True,
      "purposes": ["Analytics", "Third-Party Advertising"]},
-    {"dataType": "Advertising Data", "linkedToIdentity": True, "usedForTracking": True,
+    {"dataType": "Advertising Data", "linkedToIdentity": False, "usedForTracking": True,
      "purposes": ["Analytics", "Third-Party Advertising"]},
     {"dataType": "Performance Data", "linkedToIdentity": False, "usedForTracking": False,
      "purposes": ["Third-Party Advertising", "Analytics"]},
 ]
 
 
-def with_standard(usages: list[dict] | None) -> list[dict]:
-    """Union the standard label with an app's own declared usages, one entry per
-    data type. Purposes union; linkedToIdentity/usedForTracking OR — a disclosed
-    use is never dropped and never weakened, so the result is at least as strong
-    as both inputs. `usages` may be [] or None (app adds nothing): the result is
-    then exactly the standard label — the floor every deployment publishes."""
-    merged: dict[str, dict] = {}
-    for u in [*STANDARD_PRIVACY_USAGES, *(usages or [])]:
-        cur = merged.setdefault(u["dataType"], {
-            "dataType": u["dataType"], "linkedToIdentity": False,
-            "usedForTracking": False, "purposes": []})
-        cur["linkedToIdentity"] = cur["linkedToIdentity"] or bool(u["linkedToIdentity"])
-        cur["usedForTracking"] = cur["usedForTracking"] or bool(u["usedForTracking"])
-        cur["purposes"] += [p for p in u.get("purposes", []) if p not in cur["purposes"]]
-    return list(merged.values())
-
-
 def usage_records(usages: list[dict]) -> list[tuple[str | None, str | None, str | None]]:
     """Expand Agent-3/input data usages into the (category_id, purpose_id,
-    protection_id) triples to POST as appDataUsages — one record per
-    (purpose x dataProtection) per data type, exactly like fastlane's
-    upload_app_privacy_details_to_app_store.
+    protection_id) triples to POST as appDataUsages: one record per purpose for
+    the linked/not-linked protection, plus ONE purpose-less record per data type
+    when it is used for tracking.
 
-    protections = [linked|not-linked] plus DATA_USED_TO_TRACK_YOU when tracking.
+    The tracking record carries no purpose because Apple does not store one.
+    Verified live against an app's own appDataUsages: rows POSTed as
+    (DEVICE_ID, ANALYTICS, DATA_USED_TO_TRACK_YOU) and
+    (DEVICE_ID, THIRD_PARTY_ADVERTISING, DATA_USED_TO_TRACK_YOU) both read back as
+    (DEVICE_ID, None, DATA_USED_TO_TRACK_YOU), in the same response where every
+    non-tracking row DID return its purpose — "used to track you" is a per-data-type
+    flag in Apple's model, not a per-purpose one. Crossing purposes into it (which
+    is what fastlane's expansion does) made the Iris reconcile diff every tracking
+    record as foreign on every run: it deleted four rows and re-created four rows
+    on each deploy, republishing the same label and leaving it briefly incomplete
+    in between.
+
     Empty `usages` (app collects nothing) yields a single not-collected record.
     """
     if not usages:
@@ -137,13 +132,11 @@ def usage_records(usages: list[dict]) -> list[tuple[str | None, str | None, str 
     out: list[tuple[str | None, str | None, str | None]] = []
     for u in usages:
         category_id = CATEGORY_IDS[u["dataType"]]
-        protections = [LINKED_TO_YOU if u["linkedToIdentity"] else NOT_LINKED_TO_YOU]
+        protection_id = LINKED_TO_YOU if u["linkedToIdentity"] else NOT_LINKED_TO_YOU
+        for purpose_id in ([PURPOSE_IDS[p] for p in u.get("purposes", [])] or [None]):
+            out.append((category_id, purpose_id, protection_id))
         if u["usedForTracking"]:
-            protections.append(USED_TO_TRACK_YOU)
-        purpose_ids = [PURPOSE_IDS[p] for p in u.get("purposes", [])] or [None]
-        for purpose_id in purpose_ids:
-            for protection_id in protections:
-                out.append((category_id, purpose_id, protection_id))
+            out.append((category_id, None, USED_TO_TRACK_YOU))
     return out
 
 

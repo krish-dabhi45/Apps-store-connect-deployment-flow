@@ -9,12 +9,10 @@ default path. The fix routes the deploy session through session_state_path(cfg),
 the same resolver every writer uses.
 """
 
-import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.orchestrator import session_state_path, DEFAULT_SESSION_STATE_PATH
 from asc_pipeline.execution.auth.session import (
@@ -47,10 +45,3 @@ def test_null_path_is_the_old_failure():
     except SessionAuthUnavailable:
         return
     raise AssertionError("None path should raise SessionAuthUnavailable")
-
-
-if __name__ == "__main__":
-    test_unset_path_resolves_to_a_real_default_not_none()
-    test_pasted_session_is_read_back_by_the_deploy_session()
-    test_null_path_is_the_old_failure()
-    print("OK: deploy session reads the same path the paste/recover write")

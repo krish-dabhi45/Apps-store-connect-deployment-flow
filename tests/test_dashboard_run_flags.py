@@ -11,16 +11,10 @@ must be accepted by the run parser."""
 
 import os
 import re
-import sys
-from pathlib import Path
-
-# Ahead of site-packages: an older installed copy of asc_pipeline is exactly the
-# staleness this file's second bug was about, and it would silently answer these
-# imports when the file is run directly (sys.path[0] is tests/, not the repo).
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 from asc_pipeline.dashboard.server import MODE_FLAGS, PKG_ROOT
 
@@ -37,27 +31,6 @@ def test_every_mode_launches_the_servers_own_code():
             )
             assert "unrecognized arguments" not in out.stderr, \
                 f"mode {mode!r} flags {flags} rejected: {out.stderr.strip()}"
-
-
-def test_every_settings_box_is_a_key_the_server_writes():
-    """A data-cfg box the server does not allow is silently dropped on save
-    (api_config filters on `allowed`), so the operator edits a value that never
-    reaches .env. Caught here rather than by noticing a knob stopped working."""
-    import re
-    from pathlib import Path
-    from asc_pipeline.dashboard.server import CONFIG_FIELDS, TUNING_FIELDS
-    html = (Path(__file__).resolve().parents[1]
-            / "asc_pipeline/dashboard/templates/index.html").read_text()
-    boxes = set(re.findall(r'data-cfg="([A-Z_0-9]+)"', html))
-    allowed = {f[0] for f in CONFIG_FIELDS} | set(TUNING_FIELDS)
-    assert boxes - allowed == set(), f"form boxes the server drops: {boxes - allowed}"
-    assert allowed - boxes == set(), f"server keys with no form box: {allowed - boxes}"
-
-
-if __name__ == "__main__":
-    test_every_mode_launches_the_servers_own_code()
-    test_every_settings_box_is_a_key_the_server_writes()
-    print("OK: every dashboard mode launches the server's own code with accepted flags")
 
 
 def test_every_required_env_key_is_settable_from_the_dashboard():

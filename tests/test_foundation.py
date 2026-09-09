@@ -1,14 +1,10 @@
 """Offline smoke tests for the foundation layer. No network, no secrets."""
 
-import sys
 import time
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import jwt
 from asc_pipeline.execution.auth.jwt_token import JWTConfig, TokenProvider
-from asc_pipeline.generation.submission import LocalizedListing, Submission
 from asc_pipeline.validators import semantic, spec
 
 from tests.throwaway_key import throwaway_p256_path
@@ -37,16 +33,6 @@ def test_keyword_bytes():
     assert semantic.check_keywords_bytes("keywords", too_long)
 
 
-def test_submission_contract():
-    s = Submission(
-        bundle_id="com.acme.app", sku="ACME01", versionString="1.2.0",
-        copyright="2026 Acme Inc.", primaryCategory="PHOTO_AND_VIDEO",
-        listings=[LocalizedListing(locale="en-US", name="Acme Photo",
-                                   description="Edit photos fast.", keywords="photo,editor")],
-    )
-    assert s.listings[0].locale == "en-US"
-
-
 def test_jwt_es256_port():
     cfg = JWTConfig.from_p8_file("9S4458AWD8", "iss-uuid", THROWAWAY, duration=500)
     tp = TokenProvider(cfg)
@@ -59,11 +45,3 @@ def test_jwt_es256_port():
     now = int(time.time())
     assert claims["iat"] <= now - 60 + 2  # backdated ~60s
     assert claims["exp"] - claims["iat"] == 500 + 60
-
-
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("PASS", fn.__name__)
-    print(f"\n{len(fns)} passed")

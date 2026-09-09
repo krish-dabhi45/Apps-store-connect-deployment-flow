@@ -10,13 +10,10 @@ this fails.
 
 import asyncio
 import json
-import sys
 from types import SimpleNamespace
-from pathlib import Path
 
 import httpx
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.asc_client import AscClient
 from asc_pipeline.execution.auth.jwt_token import JWTConfig, TokenProvider
@@ -56,6 +53,11 @@ def make_client(*, build_attached="b1", has_review_detail=True):
         if path == "/v1/builds" and method == "GET":
             return httpx.Response(200, json={"data": [{"type": "builds", "id": "b1",
                 "attributes": {"processingState": "VALID"}}]})
+        if path.startswith("/v1/builds/"):     # export-compliance read/set on the build
+            if method == "PATCH":
+                return httpx.Response(200, json={"data": {"id": "b1"}})
+            return httpx.Response(200, json={"data": {"id": "b1", "type": "builds",
+                "attributes": {"usesNonExemptEncryption": None}}})
         # ---- review-detail preflight ----
         if path == f"/v1/appStoreVersions/{VERSION_ID}/appStoreReviewDetail" and method == "GET":
             if has_review_detail:

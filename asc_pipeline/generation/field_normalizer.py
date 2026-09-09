@@ -10,9 +10,10 @@ is plain code, validated by the same `validators/normalize_rules.py` as before.
 Output shape is unchanged, so the aggregator and deploy plan are untouched:
     copyright, releaseType, scheduledReleaseDate, territories, pricePoint
 
-Nothing here invents a business value. A missing input yields None, and the
-caller decides whether that is fatal — `territories`/`pricePoint` of None mean
-"leave Apple's current setting alone", which is what the deploy phase does.
+Nothing here invents a business value except the two fleet defaults the input
+layer already applies: `territories` is "ALL" unless a subset was given, and
+`pricePoint` is the free tier unless a price was given. Other missing inputs
+yield None and the caller decides whether that is fatal.
 """
 
 from __future__ import annotations
@@ -56,14 +57,11 @@ def normalize_copyright(raw: str) -> str | None:
     return f"(c) {year} {entity}. All rights reserved."
 
 
-def _territories(availability: dict | None) -> list[str] | str | None:
-    """"ALL" sentinel, an explicit alpha-3 list, or None to leave availability be."""
-    if not availability:
-        return None
-    if availability.get("all_territories"):
-        return "ALL"
-    territories = availability.get("territories") or []
-    return sorted(territories) if territories else None
+def _territories(availability: dict | None) -> list[str] | str:
+    """An explicit alpha-3 list, else the "ALL" sentinel — every storefront is the
+    default, so no input shape yields "leave Apple's availability alone"."""
+    territories = (availability or {}).get("territories") or []
+    return sorted(territories) if territories else "ALL"
 
 
 def _price_point(price: dict | None) -> dict | None:

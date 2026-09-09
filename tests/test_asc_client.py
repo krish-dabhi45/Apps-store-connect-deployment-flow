@@ -2,12 +2,9 @@
 
 import asyncio
 import json
-import sys
-from pathlib import Path
 
 import httpx
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.asc_client import AscApiError, AscClient, ReconcileError
 from asc_pipeline.execution.auth.jwt_token import JWTConfig, TokenProvider
@@ -303,9 +300,172 @@ def test_find_version_by_string_matches_any_state():
     assert missing is None
 
 
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("PASS", fn.__name__)
-    print(f"\n{len(fns)} passed")
+async def _noop_sleep(_):
+    return None
+
+
+def _screenshot_client(existing_state, poll_state="COMPLETE"):
+    """Mock the subscription review-screenshot endpoints. `existing_state` is the
+    assetDeliveryState.state of the screenshot already on the subscription (None =
+    none yet); `poll_state` is what the freshly-uploaded/kept asset reports when
+    the upload polls it for completion. Records which verbs hit the resource so a
+    test can assert keep / re-upload / wait-for-COMPLETE."""
+    seen = {"deleted": [], "reserved": 0, "committed": 0, "polls": 0}
+
+    def handler(request):
+        path, method = request.url.path, request.method
+        if path.endswith("/appStoreReviewScreenshot"):        # to-one relationship GET
+            if existing_state is None:
+                return httpx.Response(404, json={"errors": [{"status": "404"}]})
+            return httpx.Response(200, json={"data": {
+                "id": "OLD", "type": "subscriptionAppStoreReviewScreenshots",
+                "attributes": {"assetDeliveryState": {"state": existing_state}}}})
+        if method == "GET":                                   # poll one asset's state
+            seen["polls"] += 1
+            return httpx.Response(200, json={"data": {"id": path.rsplit("/", 1)[1],
+                "attributes": {"assetDeliveryState": {"state": poll_state}}}})
+        if method == "DELETE":
+            seen["deleted"].append(path.rsplit("/", 1)[1])
+            return httpx.Response(204)
+        if method == "POST":                                  # reserve
+            seen["reserved"] += 1
+            return httpx.Response(201, json={"data": {"id": "NEW",
+                "type": "subscriptionAppStoreReviewScreenshots",
+                "attributes": {"uploadOperations": []}}})   # [] ops -> no PUT, just commit
+        if method == "PATCH":                                 # commit
+            seen["committed"] += 1
+            return httpx.Response(200, json={"data": {"id": "NEW"}})
+        return httpx.Response(405)
+
+    cfg = JWTConfig.from_p8_file("K", "iss", THROWAWAY)
+    client = AscClient(TokenProvider(cfg), base_url="https://mock",
+                       transport=httpx.MockTransport(handler),
+                       sleep=_noop_sleep, asset_ready_attempts=3, asset_ready_interval=0)
+    return client, seen
+
+
+def test_review_screenshot_any_non_complete_prior_asset_is_reuploaded():
+    """ANY prior-run asset that never reached COMPLETE is stale and must be deleted
+    + re-uploaded, then WAITED on until Apple reports COMPLETE. This includes a
+    wedged UPLOAD_COMPLETE — keeping it would trap every re-run polling a dead
+    asset. FAILED (bad image) and AWAITING_UPLOAD (byte-less) are the same case."""
+    for stuck in ("AWAITING_UPLOAD", "FAILED", "UPLOAD_COMPLETE"):
+        client, seen = _screenshot_client(stuck, poll_state="COMPLETE")
+        rid = asyncio.run(client.upload_subscription_review_screenshot("SUB1", THROWAWAY))
+        asyncio.run(client.aclose())
+        assert seen["deleted"] == ["OLD"], f"{stuck}: stale asset not deleted"
+        assert seen["reserved"] == 1 and seen["committed"] == 1, f"{stuck}: not re-uploaded"
+        assert seen["polls"] >= 1 and rid == "NEW", f"{stuck}: not confirmed COMPLETE"
+
+
+def test_review_screenshot_complete_is_kept_without_upload():
+    """A COMPLETE screenshot is usable — kept, no delete, no upload, no poll."""
+    client, seen = _screenshot_client("COMPLETE")
+    rid = asyncio.run(client.upload_subscription_review_screenshot("SUB1", THROWAWAY))
+    asyncio.run(client.aclose())
+    assert seen == {"deleted": [], "reserved": 0, "committed": 0, "polls": 0}
+    assert rid == "OLD"
+
+
+def test_review_screenshot_absent_is_uploaded_and_confirmed():
+    """No screenshot yet (404) -> reserve + commit, then poll to COMPLETE."""
+    client, seen = _screenshot_client(None, poll_state="COMPLETE")
+    rid = asyncio.run(client.upload_subscription_review_screenshot("SUB1", THROWAWAY))
+    asyncio.run(client.aclose())
+    assert seen["deleted"] == [] and seen["reserved"] == 1 and seen["committed"] == 1
+    assert seen["polls"] >= 1 and rid == "NEW"
+
+
+def test_review_screenshot_rejected_image_raises_no_reupload_loop():
+    """An upload that Apple processes to FAILED is a rejected image — re-uploading
+    the same bytes would loop forever, so it raises for a human instead."""
+    client, _ = _screenshot_client(None, poll_state="FAILED")
+    try:
+        asyncio.run(client.upload_subscription_review_screenshot("SUB1", THROWAWAY))
+        raise AssertionError("a FAILED asset must raise, not loop")
+    except AscApiError as e:
+        assert "FAILED" in str(e) and "640x920" in str(e)
+    finally:
+        asyncio.run(client.aclose())
+
+
+def test_review_screenshot_stuck_processing_is_retriable():
+    """Never reaching COMPLETE within the bound is a RetriableError, so a resume /
+    --wait picks it up once Apple finishes — not a silent success."""
+    from asc_pipeline.halt import RetriableError
+    client, seen = _screenshot_client(None, poll_state="UPLOAD_COMPLETE")
+    try:
+        asyncio.run(client.upload_subscription_review_screenshot("SUB1", THROWAWAY))
+        raise AssertionError("stuck processing must raise RetriableError")
+    except RetriableError as e:
+        assert "still processing" in str(e)
+    finally:
+        asyncio.run(client.aclose())
+    assert seen["polls"] == 3   # asset_ready_attempts, then give up
+
+
+def test_rate_limit_pauses_every_request_not_just_the_one_that_got_429():
+    """A live 174-territory subscription price push died at 345/348: Apple's
+    limiter is account-wide, so nine other in-flight requests kept hitting it while
+    one backed off, and each burned its retries against a wall nobody was waiting
+    out. One 429 must now pause the whole client, once — not once per request."""
+    sent = {"n": 0}
+    slept = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent["n"] += 1
+        if sent["n"] <= 5:          # the first burst all comes back rate limited
+            return httpx.Response(429, json={"errors": []})
+        return httpx.Response(200, json={"data": {"id": "A1", "attributes": {}}})
+
+    async def fake_sleep(s):
+        slept.append(s)
+        for _ in range(3):          # let every other task reach the gate
+            await asyncio.sleep(0)
+
+    cfg = JWTConfig.from_p8_file("9S4458AWD8", "iss", THROWAWAY)
+    client = AscClient(TokenProvider(cfg), base_url="https://mock",
+                       transport=httpx.MockTransport(handler), sleep=fake_sleep)
+
+    async def run():
+        out = await asyncio.gather(*(client._request("GET", "/v1/apps") for _ in range(5)))
+        await client.aclose()
+        return out
+
+    out = asyncio.run(run())
+    assert all(o["data"]["id"] == "A1" for o in out)     # all five completed
+    # The four requests behind the closed gate never reached Apple at all, so the
+    # client backed off twice, not once per in-flight request as it used to.
+    assert len(slept) < 5, f"one pause per request — the gate did not hold: {slept}"
+
+
+def test_rate_limit_does_not_spend_the_server_error_budget():
+    """429 gets its own budget: max_retries is for 5xx. With max_retries=2 a run
+    of rate limits must still be waited out rather than failing the phase."""
+    client, sent, slept = _scripted_client([429] * 6)
+    client._max_retries = 2
+
+    async def run():
+        out = await client._request("GET", "/v1/apps")
+        await client.aclose()
+        return out
+
+    assert asyncio.run(run())["data"]["id"] == "A1"
+    assert sent["n"] == 7
+    assert slept == [1.0, 2.0, 4.0, 8.0, 16.0, 32.0]    # doubling, capped at 60
+
+
+def test_rate_limit_gives_up_after_its_own_budget():
+    client, _, _ = _scripted_client([429] * 50)
+    client._max_rate_pauses = 3
+
+    async def run():
+        try:
+            await client._request("GET", "/v1/apps")
+            return "no-raise"
+        except AscApiError as e:
+            return e.status
+        finally:
+            await client.aclose()
+
+    assert asyncio.run(run()) == 429

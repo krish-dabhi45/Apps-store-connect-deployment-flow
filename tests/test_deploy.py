@@ -2,10 +2,8 @@
 
 import asyncio
 import json
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.asc_client import AscApiError
 from asc_pipeline.execution.jobs import Job, JobStore, Phase, Status
@@ -269,8 +267,10 @@ def test_new_app_input_publishes_standard_privacy_label_end_to_end():
                 # a pre-existing record outside the label must be wiped
                 ("stale-usage-1", ("NAME", "APP_FUNCTIONALITY", "DATA_LINKED_TO_YOU")),
                 # a record already matching the label must be left alone (Apple
-                # 409s deletes of tracking records once a binary declares ATT)
-                ("keep-1", ("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU")),
+                # 409s deletes of tracking records once a binary declares ATT).
+                # Purposeless, because that is how Apple stores a tracking row —
+                # verified live on four apps; see privacy_catalog.usage_records.
+                ("keep-1", ("DEVICE_ID", None, "DATA_USED_TO_TRACK_YOU")),
             ]
 
         async def delete_data_usage(self, usage_id):
@@ -317,14 +317,12 @@ def test_new_app_input_publishes_standard_privacy_label_end_to_end():
     assert calls["deleted"] == ["stale-usage-1"]   # and never "keep-1"
     assert set(calls["created"]) == {
         ("DEVICE_ID", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU"),
-        ("DEVICE_ID", "ANALYTICS", "DATA_USED_TO_TRACK_YOU"),
         ("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_NOT_LINKED_TO_YOU"),
-        # (DEVICE_ID, THIRD_PARTY_ADVERTISING, DATA_USED_TO_TRACK_YOU) already
-        # exists as keep-1, so it must NOT be re-POSTed
-        ("ADVERTISING_DATA", "ANALYTICS", "DATA_LINKED_TO_YOU"),
-        ("ADVERTISING_DATA", "ANALYTICS", "DATA_USED_TO_TRACK_YOU"),
-        ("ADVERTISING_DATA", "THIRD_PARTY_ADVERTISING", "DATA_LINKED_TO_YOU"),
-        ("ADVERTISING_DATA", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU"),
+        # (DEVICE_ID, None, DATA_USED_TO_TRACK_YOU) already exists as keep-1, so it
+        # must NOT be re-POSTed — one purposeless tracking record per data type.
+        ("ADVERTISING_DATA", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU"),
+        ("ADVERTISING_DATA", "THIRD_PARTY_ADVERTISING", "DATA_NOT_LINKED_TO_YOU"),
+        ("ADVERTISING_DATA", None, "DATA_USED_TO_TRACK_YOU"),
         ("PERFORMANCE_DATA", "THIRD_PARTY_ADVERTISING", "DATA_NOT_LINKED_TO_YOU"),
         ("PERFORMANCE_DATA", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU"),
     }
@@ -390,7 +388,7 @@ def test_privacy_push_converges_when_iris_omits_relationship_linkage():
 
     kept = ("DEVICE_ID", "ANALYTICS", "DATA_USED_TO_TRACK_YOU")
     target = [kept, ("DEVICE_ID", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU"),
-              ("ADVERTISING_DATA", "ANALYTICS", "DATA_LINKED_TO_YOU")]
+              ("ADVERTISING_DATA", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU")]
     calls = {"deleted": [], "created": [], "published": None}
 
     def err(status, detail):
@@ -551,14 +549,6 @@ def test_every_shipped_example_runs_the_privacy_phase():
         pi, _ = load_input(path)
         assert pi.deploy.skip_session is False, \
             f"{path.name} would skip the App Privacy phase"
-
-
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("PASS", fn.__name__)
-    print(f"\n{len(fns)} passed")
 
 
 # ---------------------------------------------------------------------------

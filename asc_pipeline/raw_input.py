@@ -189,27 +189,26 @@ class DataTypeUsage(BaseModel):
 
 
 class PrivacyInput(BaseModel):
-    """App-SPECIFIC additions to the App Privacy label only. The fleet-standard
-    ad-SDK label (privacy_catalog.STANDARD_PRIVACY_USAGES — Device ID +
-    Advertising Data tracking, Performance Data analytics) is NOT declared here:
-    plan.to_deploy_plan merges it into every deployment unconditionally, so an
-    app with no extra collection simply omits this section. Declare here only
-    data the app itself collects beyond the ad SDK (uploaded photos, location,
-    …); it is unioned with the standard, never a replacement for it."""
+    """IGNORED for the published App Privacy label — kept only so inputs written
+    before the label was frozen still parse. The label is fleet policy: every
+    deployment publishes exactly privacy_catalog.STANDARD_PRIVACY_USAGES (Device
+    ID + Advertising Data tracking, Performance Data analytics), copied verbatim
+    by plan.to_deploy_plan. Nothing here is unioned on top — per-app additions
+    are what made the published label differ between apps."""
     model_config = ConfigDict(extra="forbid")
     collects_data: bool = False
     collected: list[PrivacyItem] = Field(default_factory=list)
-    # Deterministic app-specific declaration: when present, these (not Agent-3's
-    # mapping of `collected`) are what gets merged with the standard label.
+    # Accepted, never pushed (see the class docstring).
     data_types: list[DataTypeUsage] = Field(default_factory=list)
 
 
 class ReleaseInput(BaseModel):
     """When the version goes live once Apple approves it.
 
-    Enum verified against the OpenAPI spec (AppStoreVersion.releaseType). MANUAL is
-    the default because it is the only option that never publishes without a human
-    acting — an unstated release decision must not surprise anyone.
+    Enum verified against the OpenAPI spec (AppStoreVersion.releaseType).
+    MANUAL is the fleet default: an approved version waits in "Pending Developer
+    Release" until a human presses Release in App Store Connect. Use
+    AFTER_APPROVAL to go live the moment Apple approves, SCHEDULED to pin a date.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -232,8 +231,11 @@ class AvailabilityInput(BaseModel):
     """Which storefronts sell the app.
 
     Territory codes are Apple's territory IDs — ISO 3166-1 alpha-3, uppercase
-    (USA, GBR, IND). Leaving both fields unset means "don't touch availability",
-    which is what the deploy phase does when it receives no territories.
+    (USA, GBR, IND). Leaving both fields unset means EVERY storefront, open to
+    ones Apple adds later — the fleet default. Give `territories` to sell in a
+    named subset instead. There is no "leave Apple's current availability
+    alone" setting: a new app has no availability until the deploy creates one,
+    so "untouched" meant "on sale nowhere".
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -245,6 +247,8 @@ class AvailabilityInput(BaseModel):
     def _exactly_one_form(self) -> AvailabilityInput:
         if self.all_territories and self.territories:
             raise ValueError("set either all_territories or territories, not both")
+        if not self.all_territories and not self.territories:
+            self.all_territories = True      # fleet default: every storefront
         bad = [t for t in self.territories if not _ALPHA3.match(t)]
         if bad:
             raise ValueError(f"territories must be uppercase alpha-3 codes; got {bad}")
@@ -444,9 +448,9 @@ class PipelineInput(BaseModel):
     privacy: PrivacyInput = Field(default_factory=PrivacyInput)
     review: ReviewInfo = Field(default_factory=ReviewInfo)
     deploy: DeployOptions = Field(default_factory=DeployOptions)
-    # Business decisions. Omitting `availability` or `price` leaves Apple's current
-    # setting untouched — the pipeline never invents a territory list or a price.
     release: ReleaseInput = Field(default_factory=ReleaseInput)
+    # An omitted `availability` SETS every storefront (availableInNewTerritories
+    # =true). Give `availability.territories` to sell in a named subset instead.
     availability: AvailabilityInput = Field(default_factory=AvailabilityInput)
     # Defaults to the free tier (USA/0.00/USD). An omitted `price` now SETS the
     # app to free rather than leaving Apple's current price untouched — the fleet

@@ -191,12 +191,12 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
         await client.create_app_price_schedule(app_id, territory, point_id)
 
     async def availability_branch() -> None:
-        # territories: None = leave availability untouched; "ALL" = every territory
-        # + open to new ones; a list = exactly those. POST supersedes, so only
-        # create when the live territory set / new-territory flag differs.
+        # territories: "ALL" = every territory + open to new ones (the default a
+        # plan carries when no subset was asked for); a list = exactly those. POST
+        # supersedes, so only create when the live set / new-territory flag differs.
         terr = plan.get("territories")
         if not terr:
-            return
+            return      # pre-default plan, or a hand-written one: leave it alone
         if terr == "ALL":
             desired = set(await client.all_territory_ids())
             new_flag = True
@@ -260,14 +260,18 @@ async def push_api_handler(job: Job, client: AscClient) -> None:
                 # Availability (enables the UPFRONT plan) must exist before pricing.
                 if not await client.subscription_has_availability(sub_id):
                     await client.create_subscription_availability(sub_id, all_terr)
-                if await client.subscription_has_price(sub_id):
-                    log.info("product %s: price skipped (already set)", p["product_id"])
+                # Every available territory, not just the base one: a subscription
+                # price is per-territory (no baseTerritory equalization like the app
+                # and IAP schedules have), and Apple rejects the review submission
+                # while any available territory is unpriced.
+                priced, total = await client.sync_subscription_prices(
+                    sub_id, base, p["price"], "UPFRONT")
+                if priced:
+                    log.info("product %s: priced %s %s equalized into %d/%d territories",
+                             p["product_id"], p["price"], base, priced, total)
                 else:
-                    pp = await client.resolve_subscription_price_point_id(sub_id, base, p["price"], "UPFRONT")
-                    if not pp:
-                        raise RetriableError(f"no {base} subscription price point for {p['price']!r} ({p['product_id']})")
-                    log.info("product %s: setting price %s %s", p["product_id"], p["price"], base)
-                    await client.create_subscription_price(sub_id, pp, "UPFRONT")
+                    log.info("product %s: price skipped (%d territories already priced)",
+                             p["product_id"], total)
                 await client.upsert_subscription_localization(
                     sub_id, locale, p.get("display_name") or p["name"], p.get("description", ""))
                 # The premium/paywall screenshot App Review sees. Missing input is a

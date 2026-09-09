@@ -5,13 +5,11 @@ websockets server so no real Chrome is needed. No network, no live Apple ID."""
 
 import asyncio
 import json
-import sys
 import tempfile
 from pathlib import Path
 
 import websockets
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.auth import capture_session as cs
 from asc_pipeline.execution.auth.session import SessionAuth, SessionAuthUnavailable
@@ -280,11 +278,3 @@ def test_refresh_trusted_session_raises_when_device_trust_lapsed():
             finally:
                 cs._browser_ws_url = orig
     asyncio.run(run())
-
-
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("PASS", fn.__name__)
-    print(f"\n{len(fns)} passed")

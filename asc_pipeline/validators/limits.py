@@ -29,7 +29,7 @@ WHATS_NEW_MAX_CHARS = 4000
 # bytes of search surface. Set well under each cap so a good-but-terse field
 # passes and only a genuinely wasted budget fails.
 # `name` is Apple's heaviest ranking field, so a bare short name forfeits the most
-# search surface of any field. Agent-1 (generation/trending_keywords.py) writes it.
+# search surface of any field. Agent-1 (generation/content_generator.py) writes it.
 # 20, not the 24 the prompt asks for: the floor is here to catch a STUB — a
 # coined 9-character brand that ranks for nothing — not to police the last
 # character. "GPS Run Tracker: Pace" is 21 and is a finished name; failing it

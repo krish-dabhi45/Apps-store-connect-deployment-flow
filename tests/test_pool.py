@@ -1,10 +1,7 @@
 """Offline tests for the LLM key pool using a fake clock (no real time, no API)."""
 
 import asyncio
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.generation.llm.pool import CircuitOpen, KeyPool
 
@@ -80,11 +77,3 @@ def test_circuit_opens_when_all_keys_fail():
             pass
 
     asyncio.run(run())
-
-
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("PASS", fn.__name__)
-    print(f"\n{len(fns)} passed")

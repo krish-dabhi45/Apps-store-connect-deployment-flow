@@ -1,6 +1,6 @@
 """Shared LLM API-key pool.
 
-Each key gets its own bucket of PERPLEXITY_RPM requests per minute (default 40), so N
+Each key gets its own bucket of NVIDIA_RPM requests per minute (default 40), so N
 keys multiply the ceiling. This is a batch-throughput tool: for a single app
 (~8 field calls) the ceiling is never touched — latency dominates. It matters
 when many submissions run concurrently.

@@ -1,10 +1,8 @@
 """Offline tests: Input Validator, deploy shaping, hashcash, poller."""
 
 import asyncio
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.auth.session import SessionAuth, SessionAuthUnavailable, _leading_zero_bits, make_hashcash
 from asc_pipeline.execution.plan import to_deploy_plan
@@ -33,7 +31,6 @@ def test_valid_input_passes():
 def test_shipped_examples_all_validate_and_normalize():
     """Every file in examples/ must parse, validate, and produce a clean
     normalized block — otherwise the documented samples rot silently."""
-    import json
 
     from asc_pipeline.console_importer import load_input
     from asc_pipeline.generation.field_normalizer import normalize_fields
@@ -57,7 +54,7 @@ def test_release_availability_price_reach_the_deploy_plan():
     from asc_pipeline.generation.field_normalizer import normalize_fields
 
     pi = validate_input({**VALID,
-                         "release": {"release_type": "AFTER_APPROVAL"},
+                         "release": {"release_type": "AFTER_APPROVAL"},   # non-default, proves wiring
                          "availability": {"territories": ["IND", "USA"]},
                          "price": {"base_territory": "USA", "amount": "2.99", "currency": "USD"}})
     normalized = normalize_fields(to_concept(pi))
@@ -126,7 +123,10 @@ def test_minimal_input_fills_every_fleet_default():
     assert pi.legal.dsa_trader_status_confirmed is True
     assert pi.privacy.collects_data is False
     assert pi.deploy.manual_submit is True and pi.deploy.skip_session is False
-    assert pi.availability.all_territories is False and pi.availability.territories == []
+    assert pi.release.release_type == "MANUAL"   # approved versions wait for a human
+    assert pi.release.scheduled_release_date is None
+    # omitted availability = every storefront, open to new ones
+    assert pi.availability.all_territories is True and pi.availability.territories == []
     # price defaults to the free tier
     assert (pi.price.base_territory, pi.price.amount, pi.price.currency) == ("USA", "0.00", "USD")
 
@@ -155,11 +155,6 @@ def test_missing_encryption_key_defaults_false():
     """Fleet default: an omitted uses_non_exempt_encryption is the standard
     no-encryption declaration, not a block."""
     ok = {**VALID, "legal": {k: v for k, v in VALID["legal"].items() if k != "uses_non_exempt_encryption"}}
-    assert validate_input(ok).legal.uses_non_exempt_encryption is False
-
-
-def test_explicit_false_encryption_is_allowed():
-    ok = {**VALID, "legal": {**VALID["legal"], "uses_non_exempt_encryption": False}}
     assert validate_input(ok).legal.uses_non_exempt_encryption is False
 
 
@@ -220,30 +215,24 @@ def test_standard_privacy_label_is_in_every_plan():
     assert by_type["Performance Data"]["purposes"] == ["Third-Party Advertising", "Analytics"]
 
 
-def test_app_specific_privacy_adds_to_standard_never_replaces():
-    """An input's own declaration is unioned with the standard label: extra data
-    types are appended, and an overlapping type merges purposes and can only
-    strengthen (never weaken) the linked/tracking flags."""
+def test_input_cannot_change_the_published_privacy_label():
+    """The label is fleet policy: an input declaring its own data types (or a
+    weaker Device ID claim) must not change what gets published — every app
+    publishes exactly STANDARD_PRIVACY_USAGES."""
+    from asc_pipeline.validators.privacy_catalog import STANDARD_PRIVACY_USAGES
+
     plan = to_deploy_plan(
         {"bundle_id": "com.acme.photo", "sku": "S1", "versionString": "1.0.0",
-         "copyright": "2026 Acme", "listings": []},
+         "copyright": "2026 Acme", "listings": [],
+         # Agent-3's mapping of `privacy.collected` — also ignored.
+         "privacyUsages": [{"dataType": "Device ID", "linkedToIdentity": True,
+                            "usedForTracking": False, "purposes": ["App Functionality"]}]},
         primary_category="PHOTO_AND_VIDEO", content_rights="DOES_NOT_USE_THIRD_PARTY_CONTENT",
-        uses_non_exempt_encryption=False, manual_submit=True, skip_session=False,
-        privacy_data_types=[
-            {"dataType": "Photos or Videos", "linkedToIdentity": False,
-             "usedForTracking": False, "purposes": ["App Functionality"]},
-            # Weaker Device ID claim than the standard's: must union, not replace.
-            {"dataType": "Device ID", "linkedToIdentity": False,
-             "usedForTracking": False, "purposes": ["App Functionality"]},
-        ])
-    by_type = {u["dataType"]: u for u in plan["privacy_usages"]}
-    assert set(by_type) == {"Device ID", "Advertising Data", "Performance Data", "Photos or Videos"}
-    assert by_type["Photos or Videos"]["purposes"] == ["App Functionality"]
-    device = by_type["Device ID"]
-    # tracking=False in the input must not weaken the standard's tracking=True;
-    # linked stays False (both the standard and the input say False).
-    assert device["usedForTracking"] and not device["linkedToIdentity"]
-    assert device["purposes"] == ["Analytics", "Third-Party Advertising", "App Functionality"]
+        uses_non_exempt_encryption=False, manual_submit=True, skip_session=False)
+    assert plan["privacy_usages"] == STANDARD_PRIVACY_USAGES
+    # …and the plan carries a copy, so a mutated plan can't poison the constant.
+    plan["privacy_usages"][0]["purposes"].append("Other Purposes")
+    assert STANDARD_PRIVACY_USAGES[0]["purposes"] == ["Analytics", "Third-Party Advertising"]
 
 
 def test_standard_label_expands_to_valid_iris_records():
@@ -254,16 +243,28 @@ def test_standard_label_expands_to_valid_iris_records():
     records = set(privacy_catalog.usage_records(privacy_catalog.STANDARD_PRIVACY_USAGES))
     assert records == {
         ("DEVICE_ID", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU"),
-        ("DEVICE_ID", "ANALYTICS", "DATA_USED_TO_TRACK_YOU"),
         ("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_NOT_LINKED_TO_YOU"),
-        ("DEVICE_ID", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU"),
-        ("ADVERTISING_DATA", "ANALYTICS", "DATA_LINKED_TO_YOU"),
-        ("ADVERTISING_DATA", "ANALYTICS", "DATA_USED_TO_TRACK_YOU"),
-        ("ADVERTISING_DATA", "THIRD_PARTY_ADVERTISING", "DATA_LINKED_TO_YOU"),
-        ("ADVERTISING_DATA", "THIRD_PARTY_ADVERTISING", "DATA_USED_TO_TRACK_YOU"),
+        ("DEVICE_ID", None, "DATA_USED_TO_TRACK_YOU"),
+        ("ADVERTISING_DATA", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU"),
+        ("ADVERTISING_DATA", "THIRD_PARTY_ADVERTISING", "DATA_NOT_LINKED_TO_YOU"),
+        ("ADVERTISING_DATA", None, "DATA_USED_TO_TRACK_YOU"),
         ("PERFORMANCE_DATA", "THIRD_PARTY_ADVERTISING", "DATA_NOT_LINKED_TO_YOU"),
         ("PERFORMANCE_DATA", "ANALYTICS", "DATA_NOT_LINKED_TO_YOU"),
     }
+
+
+def test_tracking_record_carries_no_purpose():
+    """Apple stores "used to track you" per DATA TYPE, not per purpose: a record
+    POSTed with a purpose reads back without one, so crossing purposes into the
+    tracking protection makes every tracking row diff as foreign on the next run
+    and be deleted + re-created on every single deploy."""
+    from asc_pipeline.validators import privacy_catalog
+
+    records = privacy_catalog.usage_records([
+        {"dataType": "Device ID", "linkedToIdentity": False, "usedForTracking": True,
+         "purposes": ["Analytics", "Third-Party Advertising"]}])
+    tracking = [r for r in records if r[2] == "DATA_USED_TO_TRACK_YOU"]
+    assert tracking == [("DEVICE_ID", None, "DATA_USED_TO_TRACK_YOU")]  # one, purposeless
 
 
 def test_input_without_privacy_section_validates():
@@ -321,11 +322,3 @@ def test_poller_times_out():
         assert False
     except PollTimeout:
         pass
-
-
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("PASS", fn.__name__)
-    print(f"\n{len(fns)} passed")

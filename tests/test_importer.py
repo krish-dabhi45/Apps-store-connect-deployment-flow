@@ -8,10 +8,8 @@ output, not assumed.
 """
 
 import json
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.console_importer import (
     import_console_document,
@@ -191,11 +189,3 @@ def test_whats_new_matches_typographic_apostrophe():
             {"field": f"What{apostrophe}s New", "example_value": changes})
         pi, _report = import_console_document(doc)
         assert pi.concept.changelog == changes, f"apostrophe {apostrophe!r} not matched"
-
-
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("PASS", fn.__name__)
-    print(f"\n{len(fns)} passed")

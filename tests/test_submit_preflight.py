@@ -10,12 +10,9 @@ precise halt naming the exact blocker.
 
 import asyncio
 import json
-import sys
-from pathlib import Path
 
 import httpx
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.asc_client import AscClient
 from asc_pipeline.execution.auth.jwt_token import JWTConfig, TokenProvider
@@ -31,7 +28,7 @@ APP_ID, VERSION_ID, VERSION_STRING = "app1", "ver1", "1.2.0"
 
 
 def make_client(*, attached_build=None, builds=(), has_review_detail=False,
-                flip_to_valid_after=None):
+                flip_to_valid_after=None, build_encryption=None):
     """A mock Apple exposing just the endpoints the preflight touches.
 
     attached_build: build id already linked to the version (None = none linked;
@@ -70,6 +67,13 @@ def make_client(*, attached_build=None, builds=(), has_review_detail=False,
             if not has_review_detail:
                 return httpx.Response(404, json={"errors": [{"status": "404"}]})
             return httpx.Response(200, json={"data": {"type": "appStoreReviewDetails", "id": "rd1"}})
+        if path.startswith("/v1/builds/"):     # export-compliance read/set on the build
+            bid = path.rsplit("/", 1)[1]
+            if request.method == "PATCH":
+                seen["encryption_patched"] = json.loads(request.content)["data"]["attributes"]
+                return httpx.Response(200, json={"data": {"id": bid}})
+            return httpx.Response(200, json={"data": {"id": bid, "type": "builds",
+                "attributes": {"usesNonExemptEncryption": build_encryption}}})
         return httpx.Response(500, json={"errors": [{"detail": f"unexpected {path}"}]})
 
     cfg = JWTConfig.from_p8_file("9S4458AWD8", "iss", THROWAWAY)
@@ -262,37 +266,54 @@ def _plan_with_subs(*product_ids):
 
 
 class _SubsClient:
-    """Every subscription exists and every one is MISSING_METADATA."""
+    """Subscriptions with a configurable metadata-completeness. gaps empty = every
+    required field present (the complete first-sub case that must NOT block, since
+    it is submitted WITH the app version). `exists` False simulates one PUSH_API
+    never created."""
 
-    def __init__(self, state="MISSING_METADATA"):
-        self.state = state
+    def __init__(self, gaps=(), exists=True):
+        self.gaps = list(gaps)
+        self.exists = exists
 
     async def find_subscription_group(self, app_id, name):
         return "G1"
 
     async def find_subscription(self, group_id, product_id):
-        return f"S-{product_id}"
+        return f"S-{product_id}" if self.exists else None
 
-    async def subscription_state(self, sub_id):
-        return self.state
+    async def subscription_metadata_gaps(self, sub_id):
+        return list(self.gaps)
 
 
-def test_subscriptions_missing_the_same_thing_are_one_blocker_not_one_each():
-    """A live halt printed the same 40-word fix twice, once per subscription, run
-    together with an unrelated build blocker into a single 90-word line. Three
-    subscriptions missing the same two fields is ONE thing to fix."""
+def test_complete_subscription_does_not_block():
+    """The case that kept failing: a complete first subscription sits at
+    MISSING_METADATA until submitted WITH the app version. With no real gap it must
+    NOT block — blocking on it was the deadlock the fix removes."""
     from asc_pipeline.orchestrator import _subscription_blockers
 
     reasons = asyncio.run(_subscription_blockers(
-        _SubsClient(), "APP1", _plan_with_subs("bz.stride.pro.weekly", "bz.stride.pro.yearly")))
-    assert len(reasons) == 1, reasons
-    assert "2 subscriptions are" in reasons[0]
-    assert "bz.stride.pro.weekly, bz.stride.pro.yearly" in reasons[0]
-    assert reasons[0].count("review_screenshot") == 1, "the fix is stated once, not per product"
+        _SubsClient(gaps=[]), "APP1",
+        _plan_with_subs("bz.stride.pro.weekly", "bz.stride.pro.yearly")))
+    assert reasons == []
 
-    one = asyncio.run(_subscription_blockers(
-        _SubsClient(), "APP1", _plan_with_subs("bz.stride.pro.weekly")))
-    assert "1 subscription is" in one[0], one          # the sentence reads either way
+
+def test_absent_subscription_blocks():
+    """A subscription PUSH_API never created is a real blocker."""
+    from asc_pipeline.orchestrator import _subscription_blockers
+
+    reasons = asyncio.run(_subscription_blockers(
+        _SubsClient(exists=False), "APP1", _plan_with_subs("bz.stride.pro.weekly")))
+    assert len(reasons) == 1 and "do not exist" in reasons[0]
+
+
+def test_incomplete_subscription_names_the_real_gap():
+    """A subscription Apple is genuinely missing a field for reports that field,
+    per product — never a canned 'set description'."""
+    from asc_pipeline.orchestrator import _subscription_blockers
+
+    reasons = asyncio.run(_subscription_blockers(
+        _SubsClient(gaps=["a price"]), "APP1", _plan_with_subs("bz.stride.pro.weekly")))
+    assert len(reasons) == 1 and "a price" in reasons[0] and "bz.stride.pro.weekly" in reasons[0]
 
 
 def test_a_halt_renders_one_line_per_blocker():
@@ -311,3 +332,42 @@ def test_a_halt_renders_one_line_per_blocker():
 
     # A caller that reports the same cause twice cannot produce a wall of text.
     assert PipelineHalt("submit", ["same", "same"]).reasons == ["same"]
+
+
+def test_ensure_build_encryption_sets_when_absent_and_skips_when_present():
+    """Export compliance lives on the build. When Apple has no value, PATCH it
+    from the input; when it already has one (API or Info.plist), leave it —
+    Apple locks it once declared."""
+    import httpx
+    from asc_pipeline.execution.asc_client import AscClient
+    from asc_pipeline.execution.auth.jwt_token import JWTConfig, TokenProvider
+    from tests.throwaway_key import throwaway_p256_path
+
+    def make(existing):
+        seen = {"patched": None}
+
+        def handler(request):
+            if request.method == "GET":
+                return httpx.Response(200, json={"data": {"id": "b1", "type": "builds",
+                    "attributes": {"usesNonExemptEncryption": existing}}})
+            if request.method == "PATCH":
+                import json as _j
+                seen["patched"] = _j.loads(request.content)["data"]["attributes"]["usesNonExemptEncryption"]
+                return httpx.Response(200, json={"data": {"id": "b1"}})
+            return httpx.Response(405)
+
+        cfg = JWTConfig.from_p8_file("K", "iss", throwaway_p256_path())
+        return AscClient(TokenProvider(cfg), base_url="https://mock",
+                         transport=httpx.MockTransport(handler)), seen
+
+    # Absent -> PATCH with the input value.
+    client, seen = make(None)
+    assert asyncio.run(client.ensure_build_encryption("b1", False)) is True
+    asyncio.run(client.aclose())
+    assert seen["patched"] is False
+
+    # Already declared -> no PATCH (Apple locks it).
+    client, seen = make(True)
+    assert asyncio.run(client.ensure_build_encryption("b1", False)) is False
+    asyncio.run(client.aclose())
+    assert seen["patched"] is None

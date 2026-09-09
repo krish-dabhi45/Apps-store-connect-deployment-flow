@@ -48,25 +48,11 @@ This fails loudly if the `.p8` path is missing or wrong.
 No network, no secrets. The fastest proof the core works.
 
 ```bash
-python tests/run_all.py          # 14 files / 120 tests
+pytest tests/ -q          # 30 files / 272 tests
 ```
 
-Run one layer at a time:
-
-| Command | Covers | Tests |
-|---|---|---|
-| `python tests/test_foundation.py` | contracts, validators, JWT (ES256) | 5 |
-| `python tests/test_config.py` | env loading, secret redaction, bounds | 6 |
-| `python tests/test_pool.py` | LLM key pool: per-key RPM ceiling, 429 reroute, breaker | 3 |
-| `python tests/test_nvidia_client.py` | Chat-completions client: streaming, retry, 429 reroute | 12 |
-| `python tests/test_manufacture.py` | agent graph: parallel fan-out, repair loop, aggregate | 13 |
-| `python tests/test_input_and_plan.py` | input hard-blocks + deploy-plan shaping | 16 |
-| `python tests/test_importer.py` | ASC-console document → PipelineInput import | 6 |
-| `python tests/test_bundle_id_flow.py` | bundle_id passthrough end-to-end | 2 |
-| `python tests/test_deploy.py` | job store + phase halt/resume | 6 |
-| `python tests/test_asc_client.py` | reconcile, retry/backoff, concurrency cap | 11 |
-| `python tests/test_pricing_availability.py` | price points, territory availability | 5 |
-| `python tests/test_app_provision.py` | Iris create body/headers, cookie extraction, `ensure_app` find/create/register/halt | 12 |
+Run one layer at a time — `pytest tests/test_foundation.py -v`, or `-k` to pick
+tests by name across the suite (`pytest tests/ -k privacy`).
 
 ---
 
@@ -121,19 +107,22 @@ fed back, up to `max_attempts`, then **halts to a human gate — never defaults*
 
 ## 2b. Release, availability and price in `input.json` **[NOW]**
 
-These three blocks are optional. Omit `availability` or `price` and the pipeline
-leaves Apple's current setting untouched — it never invents a territory list or a
-price. See [examples/02-atlas-trip-planner.json](examples/02-atlas-trip-planner.json), or [examples/](examples/)
+These three blocks are optional and every one of them has a fleet default: an
+omitted `availability` puts the app in **every** storefront (and opens it to ones
+Apple adds later), an omitted `price` makes it **free**, an omitted `release` is
+`MANUAL`. Nothing is left "as Apple has it" — a new app has no availability and
+no price until the deploy sets them, so "untouched" would mean on sale nowhere.
+Write a block only to diverge from that. See [examples/02-atlas-trip-planner.json](examples/02-atlas-trip-planner.json), or [examples/](examples/)
 for fifteen complete inputs covering every combination that changes behaviour.
 
 ```jsonc
 "release": {
-  "release_type": "MANUAL",              // MANUAL | AFTER_APPROVAL | SCHEDULED
+  "release_type": "MANUAL",              // default; or AFTER_APPROVAL | SCHEDULED
   "scheduled_release_date": "2026-03-01" // required iff SCHEDULED, forbidden otherwise
 },
-"availability": {
+"availability": {                        // omit the whole block for this default
   "all_territories": true,               // every storefront + ones Apple adds later
-  "territories": []                      // or an explicit alpha-3 list; not both
+  "territories": []                      // or an explicit alpha-3 subset; not both
 },
 "price": {
   "base_territory": "USA",
@@ -147,7 +136,7 @@ Rules enforced at input time (a violation blocks before any LLM call is paid for
 | Rule | Why |
 |---|---|
 | `SCHEDULED` requires `scheduled_release_date`; any other type forbids it | a scheduled release with no date silently becomes manual |
-| `all_territories` and a non-empty `territories` list are mutually exclusive | the two express different intents; picking one for you would be a guess |
+| `all_territories` and a non-empty `territories` list are mutually exclusive | the two express different intents; picking one for you would be a guess. Setting neither is not ambiguous — it is `all_territories: true` |
 | territories must be uppercase alpha-3 (`USA`, `GBR`, `IND`) | these are Apple's territory IDs, not ISO-2 country codes |
 | `amount` must match `^\d+\.\d{2}$` | it is compared to Apple's price-point `customerPrice` as a Decimal |
 
@@ -191,8 +180,10 @@ Rules enforced at input time:
 | `subscription_plans` present ⇒ `terms_url` and `privacy_url` required and must be real `http(s)` URLs | Apple Review Guideline 3.1.2 — a missing or `[placeholder]` link is a guaranteed rejection |
 | the disclosure is emitted from `monetization`, or derived from `products` when `monetization` is omitted | Guideline 2.3.1 forbids advertising purchases the app doesn't offer — deriving from the real `products` guarantees a pushed purchase always carries its disclosure |
 
-`release_type` defaults to `MANUAL` — the only value that never publishes without
-a human acting.
+`release_type` defaults to `MANUAL`: once Apple approves, the version sits in
+Pending Developer Release until a human presses Release in App Store Connect.
+Set `AFTER_APPROVAL` to go live the moment Apple approves, `SCHEDULED`
+(+ `scheduled_release_date`) to pin a date.
 
 `monetization` is disclosure *text* only. To actually **create and price** the
 purchases, declare them in `products` (next section).
@@ -223,11 +214,8 @@ model — and each was verified live against a real app (read back from Apple).
       "files": ["/abs/path/1.jpg", "/abs/path/2.jpg"] }
   ]
 },
-"privacy": {                          // OPTIONAL — app-specific ADDITIONS only, see below
-  "data_types": [                     // PUSH-SESSION pushes these over Iris (App Privacy)
-    { "data_type": "Photos or Videos", "linked_to_identity": false,
-      "used_for_tracking": false, "purposes": ["App Functionality"] }
-  ]
+"privacy": {                          // OPTIONAL and IGNORED for the label — see below
+  "data_types": []                    // still accepted for old inputs; changes nothing
 },
 "review": {                           // PUSH-API writes appStoreReviewDetail
   "contact_first_name": "…", "contact_last_name": "…",
@@ -242,22 +230,18 @@ model — and each was verified live against a real app (read back from Apple).
 - **`media.screenshots`** — reserve → PUT bytes → commit (MD5); a display-type set
   that already has screenshots is left alone. `display_type` must match the image
   dimensions or Apple rejects on upload (e.g. `APP_IPHONE_65` = 1242×2688 / 1284×2778).
-- **`privacy` (usually omitted)** — every deployment automatically publishes the
-  fleet-standard App Privacy label
-  (`validators/privacy_catalog.STANDARD_PRIVACY_USAGES`): **Device ID**
-  (not linked, used for tracking) and **Advertising Data** (linked to identity,
-  used for tracking) for Analytics + Third-Party Advertising, plus
-  **Performance Data** for Third-Party Advertising + Analytics (not linked,
-  no tracking). It is merged
-  into every plan by `plan.to_deploy_plan` — it is not an input field and cannot
-  be turned off from input (`deploy.skip_session: true` is the only way to leave
-  App Privacy in ASC untouched). Declare `privacy.data_types` (Apple's exact
-  data-type and purpose names) only for data the app itself collects beyond the
-  ad SDK; entries are **unioned** with the standard — purposes merge, and
-  linked/tracking flags can only strengthen, never weaken. When present,
-  `data_types` overrides Agent-3's mapping of `privacy.collected` as the
-  app-specific part. The phase runs by default (`deploy.skip_session` defaults to
-  false) and needs a captured session; `skip_session: true` is the explicit opt-out.
+- **`privacy` (omit it)** — the App Privacy label is fleet policy, identical for
+  every app, and is **not** built from input. Every deployment publishes exactly
+  `validators/privacy_catalog.STANDARD_PRIVACY_USAGES`: **Device ID** (not
+  linked, used for tracking) and **Advertising Data** (linked to identity, used
+  for tracking), both for Analytics + Third-Party Advertising, plus
+  **Performance Data** for Third-Party Advertising + Analytics (not linked, no
+  tracking). `plan.to_deploy_plan` copies it verbatim — nothing is unioned on
+  top. `privacy.collected` / `privacy.data_types` are still accepted so old
+  inputs parse, but neither changes the published label (per-app additions are
+  what made it drift). The phase runs by default (`deploy.skip_session` defaults
+  to false) and needs a captured session; `skip_session: true` is the only way to
+  leave the published label untouched.
 - **`review`** — pushed to `appStoreReviewDetail`. Apple **requires a phone number**;
   an empty `contact_phone` leaves the Contact Information section incomplete.
 
@@ -475,9 +459,9 @@ When enabled, it pushes the plan's privacy usages over Iris (diff against the
 existing records → delete only records outside the label, create only missing
 ones, one `appDataUsage` per purpose×protection → publish; Apple 409s deletes
 of tracking records once a binary declares ATT, so matching records are left
-in place and un-deletable stale ones are skipped) — always at least the
-fleet-standard label (`STANDARD_PRIVACY_USAGES`), plus any app-specific
-`privacy.data_types` unioned in — and is **live-verified** against a real app
+in place and un-deletable stale ones are skipped) — always exactly the
+fleet-standard label (`STANDARD_PRIVACY_USAGES`), never more — and is
+**live-verified** against a real app
 (read back as `DEVICE_ID`/`PERFORMANCE_DATA`/`ADVERTISING_DATA`).
 Without a captured session it halts for a human rather than sending a doomed call.
 

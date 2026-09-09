@@ -5,10 +5,8 @@ things that turned one denied prompt into a stream of them.
 """
 
 import subprocess
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.auth import chrome_session as cs
 from asc_pipeline.execution.auth.session import SessionAuthUnavailable
@@ -107,7 +105,6 @@ def test_the_remembered_error_keeps_its_message():
 
 def test_cache_key_flag_exists_and_is_wired():
     """The error message tells the user to run --cache-key; it must be real."""
-    import argparse
     import contextlib
     import io
     buf = io.StringIO()
@@ -134,11 +131,3 @@ def test_reset_clears_both_the_key_and_the_remembered_denial():
         with __import__("contextlib").suppress(SessionAuthUnavailable):
             cs._keychain_key(None)
         assert spy.calls == 2, "reset must allow exactly one more attempt"
-
-
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("PASS", fn.__name__)
-    print(f"\n{len(fns)} passed")

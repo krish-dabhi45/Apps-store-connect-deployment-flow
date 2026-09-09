@@ -1,13 +1,10 @@
 """Offline tests for config loading, secret redaction, and validation."""
 
 import os
-import sys
 import tempfile
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from asc_pipeline.config import Config, load_config
+from asc_pipeline.config import load_config
 
 BASE_ENV = {
     "ASC_KEY_ID": "9S4458AWD8",
@@ -90,14 +87,6 @@ def test_missing_required_key_errors():
         assert False, "expected RuntimeError for missing ASC_ISSUER_ID"
     except RuntimeError as e:
         assert "ASC_ISSUER_ID" in str(e)
-
-
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("PASS", fn.__name__)
-    print(f"\n{len(fns)} passed")
 
 
 def test_the_endpoint_defaults_and_only_the_model_choice_is_required():

@@ -7,10 +7,7 @@ never reachable from `asc-pipeline run` / the dashboard.
 """
 
 import asyncio
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.jobs import JobStore, Phase, Status
 from asc_pipeline.orchestrator import _deploy_job_id, deploy_stage, resume_deploy
@@ -175,10 +172,3 @@ def test_resume_deploy_unsticks_a_failed_job_at_its_phase():
     job = asyncio.run(resume_deploy(jid, store, handlers, 3))
     assert ran == ["PUSH_API", "PUSH_SESSION"]             # re-entered at PUSH_API
     assert job.status is Status.DONE
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("ok", name)

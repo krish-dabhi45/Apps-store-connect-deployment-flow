@@ -12,7 +12,7 @@ stored as-is in the durable job payload (JSON).
 
 from __future__ import annotations
 
-from ..validators.privacy_catalog import with_standard
+from ..validators.privacy_catalog import STANDARD_PRIVACY_USAGES
 
 _VERSION_LOCALIZATION_FIELDS = (
     "description", "keywords", "promotionalText", "whatsNew", "marketingUrl", "supportUrl",
@@ -52,7 +52,6 @@ def to_deploy_plan(
     products: dict | None = None,
     media: dict | None = None,
     review: dict | None = None,
-    privacy_data_types: list | None = None,
 ) -> dict:
     app_info_localizations: dict[str, dict] = {}
     version_localizations: dict[str, dict] = {}
@@ -96,15 +95,14 @@ def to_deploy_plan(
         # as appStoreReviewDetails attributes (pushed in push_api.version_branch).
         "review_details": _review_details(review or {}, submission.get("reviewNotes", "")),
         "age_rating": submission.get("ageRating", {}),
-        # App Privacy pushed in the session phase. Deterministic input `data_types`
-        # (already Apple-shaped) win over Agent-3's mapping of `collected` — privacy
-        # is legally load-bearing, so an explicit declaration is authoritative.
-        # Either way the fleet-standard ad-SDK label (STANDARD_PRIVACY_USAGES) is
-        # unioned in: every deployment publishes it, input only ever ADDS the
-        # app's own functional collection on top. Not overridable from input —
-        # deploy.skip_session is the only way to leave App Privacy untouched.
-        "privacy_usages": with_standard(
-            privacy_data_types or submission.get("privacyUsages", [])),
+        # App Privacy pushed in the session phase. The fleet-standard ad-SDK label
+        # IS the whole label: every app ships the same SDK, so every app publishes
+        # the identical declaration. Nothing app-specific is merged in any more —
+        # per-app additions (input `privacy.data_types`, Agent-3's mapping of
+        # `privacy.collected`) are what made the published label drift between
+        # apps. deploy.skip_session is the only way to leave App Privacy untouched.
+        "privacy_usages": [{**u, "purposes": list(u["purposes"])}
+                           for u in STANDARD_PRIVACY_USAGES],
         # Field Normalizer output.
         "release_type": submission.get("releaseType", "MANUAL"),
         "scheduled_release_date": submission.get("scheduledReleaseDate"),

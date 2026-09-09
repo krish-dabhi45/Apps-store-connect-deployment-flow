@@ -8,11 +8,9 @@ login when a good session is already open elsewhere), and the apple-domain guard
 
 import base64
 import json
-import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.auth import chrome_session as cs
 from asc_pipeline.execution.auth.session import SessionAuthUnavailable

@@ -35,11 +35,6 @@ def test_writer_and_dashboard_reader_agree_on_the_path():
     assert (OUTPUT_DIR.parent / "asc_pipeline").is_dir()
 
 
-if __name__ == "__main__":
-    import pytest
-    raise SystemExit(pytest.main([__file__, "-v"]))
-
-
 def test_agent1_metadata_is_written_as_its_own_json(tmp_path, monkeypatch):
     """Agent-1's three fields, on their own, as JSON. They are in the submission
     too, mixed with Agent-2's and Agent-3's output; on their own they answer

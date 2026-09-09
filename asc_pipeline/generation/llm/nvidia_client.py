@@ -134,9 +134,9 @@ class NvidiaClient:
                 # NOT echoed: this fires precisely when someone has pasted an API
                 # key into the endpoint, and an exception message is a log line.
                 raise NvidiaError(
-                    f"NVIDIA_BASE_URL is not a usable endpoint URL (missing the http:// or "
-                    f"https:// scheme), so no request was sent. Fix NVIDIA_BASE_URL in "
-                    f"~/.asc-pipeline/.env.") from e
+                    "NVIDIA_BASE_URL is not a usable endpoint URL (missing the http:// or "
+                    "https:// scheme), so no request was sent. Fix NVIDIA_BASE_URL in "
+                    "~/.asc-pipeline/.env.") from e
             except CircuitOpen as e:
                 raise NvidiaError(f"key pool exhausted: {e}") from e
             except httpx.TransportError as e:

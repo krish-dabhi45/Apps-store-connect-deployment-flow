@@ -11,10 +11,8 @@ Two bugs made today's deploys look missing from the dashboard history:
 """
 import asyncio
 import json
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.dashboard import server as s
 
@@ -81,8 +79,3 @@ def test_history_reads_the_config_home_not_the_launch_dir():
     """RUNS_DIR must be anchored, or runs launched from a dashboard started
     elsewhere land where the history never looks."""
     assert s.RUNS_DIR == Path.home() / ".asc-pipeline" / "runs"
-
-
-if __name__ == "__main__":
-    import pytest
-    raise SystemExit(pytest.main([__file__, "-v"]))

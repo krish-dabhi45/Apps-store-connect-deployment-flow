@@ -3,12 +3,9 @@ ASC says we are' logic that skips finished work on a re-run, plus version_for
 (the raw read behind it) and JobStore.delete (drop-on-terminal-FAILED)."""
 
 import asyncio
-import sys
-from pathlib import Path
 
 import httpx
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.asc_client import AscClient
 from asc_pipeline.execution.auth.jwt_token import JWTConfig, TokenProvider

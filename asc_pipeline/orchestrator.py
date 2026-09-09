@@ -335,7 +335,6 @@ def shape_stage(submission: dict, pi: PipelineInput) -> dict:
         products=pi.products.model_dump(),
         media=pi.media.model_dump(),
         review=pi.review.model_dump(),
-        privacy_data_types=[d.to_apple() for d in pi.privacy.data_types] or None,
     )
 
 
@@ -474,9 +473,51 @@ def _count(items: list[str], noun: str) -> str:
     return f"1 {noun} is" if len(items) == 1 else f"{len(items)} {noun}s are"
 
 
+async def _product_review_versions(client, app_id: str, plan: dict):
+    """Every product version that must ride the app version's review submission, as
+    (relationship, resource type, version id) triples.
+
+    Apple will not review a first subscription or in-app purchase on its own — each
+    is submitted WITH the app version — and a subscription additionally needs its
+    GROUP version when the group has no approved version ("SubscriptionVersion <id>
+    must be submitted with its subscription group version"). The product's own state
+    is never the signal: a subscription sits at MISSING_METADATA until its first
+    version is submitted, which is the deadlock this used to walk into. The group
+    version is listed first so it is attached before the subscription versions that
+    make Apple want it.
+    """
+    prods = (plan or {}).get("products") or {}
+    subs = prods.get("subscriptions") or []
+    iaps = prods.get("in_app_purchases") or []
+    out: list[tuple[str, str, str]] = []
+    if subs:
+        group_id = await client.find_subscription_group(app_id, prods.get("subscription_group", ""))
+        sub_versions = []
+        for p in subs:
+            sub_id = await client.find_subscription(group_id, p["product_id"]) if group_id else None
+            cv = await client.subscription_current_version(sub_id) if sub_id else None
+            if cv and cv[1] in client.PRODUCT_VERSION_SUBMITTABLE:
+                sub_versions.append(("subscriptionVersion", "subscriptionVersions", cv[0]))
+        if sub_versions and group_id:
+            gv = await client.subscription_group_current_version(group_id)
+            if gv and gv[1] in client.PRODUCT_VERSION_SUBMITTABLE:
+                out.append(("subscriptionGroupVersion", "subscriptionGroupVersions", gv[0]))
+        out += sub_versions
+    for p in iaps:
+        iap_id = await client.find_in_app_purchase(app_id, p["product_id"])
+        cv = await client.in_app_purchase_current_version(iap_id) if iap_id else None
+        if cv and cv[1] in client.PRODUCT_VERSION_SUBMITTABLE:
+            out.append(("inAppPurchaseVersion", "inAppPurchaseVersions", cv[0]))
+    return out
+
+
 async def _subscription_blockers(client, app_id: str, plan: dict) -> list[str]:
-    """Apple's own state for every subscription in the plan, as reasons. Reads
-    `state` rather than re-deriving Apple's completeness rules here."""
+    """Reasons a plan's subscriptions can't be submitted with the app version. It
+    does NOT gate on the subscription's own `state`: a first auto-renewable
+    subscription sits at MISSING_METADATA until it is submitted WITH a version, so
+    gating on that state blocked the very submit that clears it — the deadlock this
+    replaces. A subscription blocks only if PUSH_API never created it, or if Apple
+    is genuinely still missing a metadata piece (read from its resources)."""
     prods = (plan or {}).get("products") or {}
     subs = prods.get("subscriptions") or []
     if not subs:
@@ -485,28 +526,25 @@ async def _subscription_blockers(client, app_id: str, plan: dict) -> list[str]:
     if not group_id:
         return [f"subscription group {prods.get('subscription_group')!r} does not exist "
                 f"in App Store Connect — re-run deploy so PUSH_API creates it"]
-    # Grouped by CAUSE, not by product: three subscriptions missing the same two
-    # fields is ONE thing to fix, and repeating a 40-word instruction once per
-    # product buries the other blockers under it.
     absent: list[str] = []
-    incomplete: list[str] = []
+    incomplete: list[tuple[str, list[str]]] = []
     for p in subs:
         sub_id = await client.find_subscription(group_id, p["product_id"])
         if not sub_id:
             absent.append(p["product_id"])
             continue
-        if await client.subscription_state(sub_id) == "MISSING_METADATA":
-            incomplete.append(p["product_id"])
+        gaps = await client.subscription_metadata_gaps(sub_id)
+        if gaps:
+            incomplete.append((p["product_id"], gaps))
     out: list[str] = []
     if absent:
         out.append(f"{_count(absent, 'subscription')} do not exist in App Store Connect "
                    f"({', '.join(absent)}) — re-run deploy so PUSH_API creates them")
-    if incomplete:
-        out.append(f"{_count(incomplete, 'subscription')} still MISSING_METADATA in App "
-                   f"Store Connect ({', '.join(incomplete)}), so Apple will not offer them "
-                   f"for review. Fix: set products.subscriptions[].description and "
-                   f".review_screenshot (the paywall page, min 640x920 px) for each, then "
-                   f"re-run deploy")
+    for pid, gaps in incomplete:
+        out.append(f"subscription {pid} cannot be submitted — Apple is still missing "
+                   f"{', '.join(gaps)}. Set the matching products.subscriptions[] field "
+                   f"(review_screenshot must be a valid paywall image, min 640x920 px) "
+                   f"and re-run deploy")
     return out
 
 
@@ -525,6 +563,15 @@ async def _submit_preflight(client, app_id: str, version_id: str, plan: dict,
         wait=wait, interval=interval, timeout=timeout)
     if build_problem:
         reasons.append(build_problem)
+    else:
+        # Export compliance lives on the BUILD, not the version. Apple refuses the
+        # review submission ("must provide a value for 'usesNonExemptEncryption'")
+        # when neither the API nor the Info.plist has declared it. Set it from the
+        # input's legal.uses_non_exempt_encryption on the attached build.
+        build_id = await client.version_build_id(version_id)
+        if build_id:
+            await client.ensure_build_encryption(
+                build_id, plan.get("uses_non_exempt_encryption", False))
     # Subscriptions ride along on the version's review submission, but only once
     # Apple has moved each one out of MISSING_METADATA (group display name +
     # localization + App Review screenshot). A MISSING_METADATA subscription is
@@ -548,7 +595,11 @@ async def submit_stage(client, job: Job, *, wait: bool, interval: float, timeout
         raise PipelineHalt("submit", ["deploy did not record app_id/version_id — run deploy first"])
     await _submit_preflight(client, app_id, version_id, p["plan"],
                             wait=wait, interval=interval, timeout=timeout)
-    submission_id = await client.create_review_submission(app_id, p["plan"]["platform"], version_id)
+    # Apple requires a first auto-renewable subscription to be submitted WITH the
+    # app version: each subscriptionVersion rides the same review submission.
+    product_versions = await _product_review_versions(client, app_id, p["plan"])
+    submission_id = await client.create_review_submission(
+        app_id, p["plan"]["platform"], version_id, product_versions=product_versions)
     # Submission accepted — the version is now in Apple's hands. Read its state once
     # for the report and STOP. We deliberately do NOT poll for READY_FOR_DISTRIBUTION
     # (the LIVE state): that is reached only after Apple's review, which takes days to

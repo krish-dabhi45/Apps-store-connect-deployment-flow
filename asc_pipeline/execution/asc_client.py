@@ -161,9 +161,11 @@ class AscClient:
     def __init__(self, token_provider: TokenProvider, base_url: str = PROD_BASE,
                  transport: httpx.BaseTransport | None = None,
                  max_concurrency: int = 10, max_retries: int = 5,
+                 max_rate_pauses: int = 8,
                  backoff_seconds: float = 1.0, backoff_cap_seconds: float = 60.0,
                  server_error_delay: float = 3.0, sleep=asyncio.sleep,
-                 review_ready_attempts: int = 10, review_ready_interval: float = 15.0):
+                 review_ready_attempts: int = 10, review_ready_interval: float = 15.0,
+                 asset_ready_attempts: int = 20, asset_ready_interval: float = 3.0):
         self._tp = token_provider
         self._http = httpx.AsyncClient(base_url=base_url, transport=transport, timeout=30.0)
         # Cap in-flight requests. Locale pushes fan out per locale (see
@@ -172,6 +174,13 @@ class AscClient:
         # same fan-out at 10 threads (fastlane_core/queue_worker.rb).
         self._sem = asyncio.Semaphore(max_concurrency)
         self._max_retries = max_retries
+        # 429 budget, separate from max_retries (which is for 5xx). Doubling from
+        # backoff_seconds to the cap, 8 pauses wait out ~3 minutes of a closed
+        # limiter — long enough for the burst window a large fan-out trips.
+        self._max_rate_pauses = max_rate_pauses
+        # Set = requests may run; cleared while a 429 is being waited out.
+        self._rate_gate = asyncio.Event()
+        self._rate_gate.set()
         self._backoff = backoff_seconds
         self._backoff_cap = backoff_cap_seconds
         self._server_error_delay = server_error_delay
@@ -180,6 +189,12 @@ class AscClient:
         # after adding the item and before submitting; these mirror its 10 x 15s.
         self._review_ready_attempts = review_ready_attempts
         self._review_ready_interval = review_ready_interval
+        # An uploaded asset processes async (AWAITING_UPLOAD -> UPLOAD_COMPLETE ->
+        # COMPLETE / FAILED). A subscription counts its review screenshot only at
+        # COMPLETE, so the upload waits this long (20 x 3s = 60s) for Apple to
+        # finish before the submit preflight reads the subscription's state.
+        self._asset_ready_attempts = asset_ready_attempts
+        self._asset_ready_interval = asset_ready_interval
 
     async def aclose(self) -> None:
         await self._http.aclose()
@@ -198,21 +213,34 @@ class AscClient:
         us to slow down, not a reason to abandon the deploy.
         """
         delay = self._backoff
-        last: AscApiError | None = None
-        for _ in range(self._max_retries):
-            # Sleeps below happen outside the semaphore so a backing-off request
-            # never holds a slot another request could use.
+        server_errors = rate_pauses = 0
+        while True:
+            # Apple's limiter is account-wide, so a 429 pauses EVERY in-flight
+            # request, not just the one that got it (see _pause_for_rate_limit).
+            # Waiting on the gate happens outside the semaphore, like the sleeps
+            # below, so a paused request never holds a slot.
+            await self._rate_gate.wait()
             async with self._sem:
                 r = await self._http.request(method, path, headers=self._headers(),
                                              json=json, params=params)
             if r.status_code == 429:
-                last = AscApiError(429, "rate limited")
+                # Being told to slow down is not a failed attempt. It gets its own,
+                # larger budget: counted against max_retries, a wide fan-out spends
+                # the whole allowance in seconds and halts a phase that only needed
+                # to wait — which is how a 174-territory price push died at 345/348.
+                rate_pauses += 1
+                if rate_pauses > self._max_rate_pauses:
+                    raise AscApiError(429, f"rate limited by Apple {rate_pauses} times in a "
+                                           f"row on {method} {path} — the limiter did not "
+                                           f"reopen; re-run to continue where it stopped")
                 retry_after = _retry_after_seconds(r.headers.get("Retry-After"))
-                await self._sleep(delay if retry_after is None else retry_after)
+                await self._pause_for_rate_limit(delay if retry_after is None else retry_after)
                 delay = min(delay * 2, self._backoff_cap)
                 continue
             if r.status_code in SERVER_ERROR_STATUSES:
-                last = AscApiError(r.status_code, r.text)
+                server_errors += 1
+                if server_errors >= self._max_retries:
+                    raise AscApiError(r.status_code, r.text)
                 await self._sleep(self._server_error_delay)
                 continue
             if r.status_code >= 400:
@@ -221,7 +249,24 @@ class AscClient:
                 # request that will get the identical answer.
                 raise AscApiError(r.status_code, r.text)
             return r.json() if r.content else {}
-        raise last  # type: ignore[misc]  # unreachable with max_retries >= 1
+
+    async def _pause_for_rate_limit(self, seconds: float) -> None:
+        """Hold every request in this client for `seconds`.
+
+        Apple rate-limits the whole account, not one call: when one request backs
+        off alone the other nine in flight keep hitting the closed limiter, so each
+        exhausts its retries against a wall nobody is waiting out. The first 429
+        closes the gate and does the sleeping; everyone else simply waits on it and
+        retries once it reopens."""
+        if not self._rate_gate.is_set():
+            await self._rate_gate.wait()   # another request is already waiting it out
+            return
+        self._rate_gate.clear()
+        log.warning("rate limited by Apple — pausing all requests for %.0fs", seconds)
+        try:
+            await self._sleep(seconds)
+        finally:
+            self._rate_gate.set()
 
     async def _get_all(self, path: str, params: dict | None = None) -> tuple[list, list]:
         """GET every page, following JSON:API `links.next`. Returns
@@ -572,18 +617,26 @@ class AscClient:
         sid = (sched or {}).get("data", {}).get("id")
         if not sid:
             return None            # new app: no price schedule yet
+        # Both relationships are read, so both are named in `include` and each is
+        # read off the resource that owns it: the TERRITORY off the appPrice, the
+        # amount off the included appPricePoint. Asking for the point alone and
+        # looking for its territory returns nothing — Apple sends an included
+        # resource with no relationships block, and a sparse fieldset does not add
+        # one — so this read always answered "no price", and the deploy re-POSTed
+        # the whole price schedule on every single run.
         items, included = await self._get_all_optional(
             f"/v1/appPriceSchedules/{sid}/manualPrices",
-            params={"include": "appPricePoint",
-                    "fields[appPricePoints]": "customerPrice,territory", "limit": 200},
+            params={"include": "appPricePoint,territory",
+                    "fields[appPricePoints]": "customerPrice", "limit": 200},
         )
         by_id = {i["id"]: i for i in included}
         for p in items:
-            pid = p.get("relationships", {}).get("appPricePoint", {}).get("data", {}).get("id")
-            point = by_id.get(pid, {})
-            terr = point.get("relationships", {}).get("territory", {}).get("data", {}).get("id")
-            if terr == base_territory:
-                return point.get("attributes", {}).get("customerPrice")
+            rels = p.get("relationships", {})
+            terr = ((rels.get("territory") or {}).get("data") or {}).get("id")
+            if terr != base_territory:
+                continue
+            pid = ((rels.get("appPricePoint") or {}).get("data") or {}).get("id")
+            return by_id.get(pid, {}).get("attributes", {}).get("customerPrice")
         return None
 
     async def create_app_price_schedule(self, app_id: str, base_territory: str,
@@ -826,11 +879,6 @@ class AscClient:
         data = await self._request("POST", "/v1/subscriptionAvailabilities", json=body)
         return data["data"]["id"]
 
-    async def subscription_has_price(self, sub_id: str) -> bool:
-        """Whether the subscription already has any price set (idempotency guard)."""
-        data = await self._get_optional(f"/v1/subscriptions/{sub_id}/prices")
-        return bool(data and data.get("data"))
-
     async def resolve_subscription_price_point_id(self, sub_id: str, territory: str,
                                                   customer_price: str,
                                                   plan_type: str = "UPFRONT") -> str | None:
@@ -850,6 +898,97 @@ class AscClient:
                 "subscriptionPricePoint": {"data": {"type": "subscriptionPricePoints", "id": price_point_id}}}}}
         data = await self._request("POST", "/v1/subscriptionPrices", json=body)
         return data["data"]["id"]
+
+    async def subscription_prices(self, sub_id: str,
+                                  plan_type: str = "UPFRONT") -> dict[str, str]:
+        """{territory id: price point id} the subscription is priced at today.
+
+        Both relationships must be named in `include`: Apple returns a relationship
+        with no `data` unless it was asked for, and a price read without its point
+        looks like no price at all — which would re-write every territory on every
+        run."""
+        items, _ = await self._get_all_optional(
+            f"/v1/subscriptions/{sub_id}/prices",
+            params={"filter[planType]": plan_type,
+                    "include": "territory,subscriptionPricePoint", "limit": 200})
+        out: dict[str, str] = {}
+        for pr in items:
+            rels = pr.get("relationships", {})
+            terr = (rels.get("territory") or {}).get("data")
+            point = (rels.get("subscriptionPricePoint") or {}).get("data")
+            if terr and point:
+                out[terr["id"]] = point["id"]
+        return out
+
+    async def subscription_available_territories(self, sub_id: str) -> set[str]:
+        """Territory ids the subscription is available in. Empty when availability
+        has not been created yet (Apple 404s that sub-resource on a new product)."""
+        data = (await self._get_optional(
+            f"/v1/subscriptions/{sub_id}/subscriptionAvailability") or {}).get("data")
+        if not data:
+            return set()
+        items, _ = await self._get_all_optional(
+            f"/v1/subscriptionAvailabilities/{data['id']}/availableTerritories",
+            params={"limit": 200})
+        return {it["id"] for it in items}
+
+    async def equalized_subscription_price_points(
+            self, price_point_id: str, plan_type: str = "UPFRONT") -> dict[str, str]:
+        """{territory id: price point id} — Apple's own conversion of one territory's
+        price into every other territory: the same equalization table App Store
+        Connect applies when you type a base-territory price in the UI."""
+        items, _ = await self._get_all(
+            f"/v1/subscriptionPricePoints/{price_point_id}/equalizations",
+            params={"filter[planType]": plan_type, "include": "territory", "limit": 200})
+        out: dict[str, str] = {}
+        for pp in items:
+            terr = (pp.get("relationships", {}).get("territory") or {}).get("data")
+            if terr:
+                out[terr["id"]] = pp["id"]
+        return out
+
+    async def sync_subscription_prices(self, sub_id: str, base_territory: str,
+                                       customer_price: str,
+                                       plan_type: str = "UPFRONT") -> tuple[int, int]:
+        """Reconcile the subscription's prices to `customer_price`, in every
+        territory it is available in. Returns (territories written, available).
+
+        One invariant, no special cases: each available territory must be priced at
+        Apple's own equalization of the base-territory amount. That covers the three
+        cases the same way — never priced, priced only in the base territory (Apple
+        refuses the review submission: "missing UPFRONT pricing for the following
+        territories: DNK, GTM, NZL, ..."), and priced at an amount the input has
+        since changed. Territories already at the right point are not rewritten, so
+        a re-run of an unchanged plan writes nothing.
+
+        A subscription price is per-territory: unlike an app or IAP price SCHEDULE
+        — which carries a baseTerritory Apple equalizes from — subscriptionPrices
+        has no base territory, so one POST prices exactly one territory."""
+        wanted = await self.subscription_available_territories(sub_id)
+        if not wanted:
+            # Nothing to price against. Availability is created before pricing, so
+            # this means it did not stick — say so instead of reporting "0 priced".
+            raise RetriableError(
+                f"subscription {sub_id} has no available territories — its "
+                f"subscriptionAvailability must exist before it can be priced")
+        base_point = await self.resolve_subscription_price_point_id(
+            sub_id, base_territory, customer_price, plan_type)
+        if not base_point:
+            raise RetriableError(f"no {base_territory} {plan_type} subscription price point "
+                                 f"matches amount {customer_price!r}")
+        desired = await self.equalized_subscription_price_points(base_point, plan_type)
+        desired.setdefault(base_territory, base_point)
+        current = await self.subscription_prices(sub_id, plan_type)
+        todo = sorted(t for t in wanted & desired.keys() if current.get(t) != desired[t])
+        unmatched = sorted(wanted - desired.keys())
+        if unmatched:
+            # Apple offers no equalized point there, so the submission would still
+            # be held for those territories: name them rather than let the 409 do it.
+            log.warning("subscription %s: no equalized %s price point in %d territory(ies): %s",
+                        sub_id, plan_type, len(unmatched), ", ".join(unmatched))
+        await asyncio.gather(*(self.create_subscription_price(sub_id, desired[t], plan_type)
+                               for t in todo))
+        return len(todo), len(wanted)
 
     # ---- subscription review metadata (localizations + review screenshot) --
     # Group/product/availability/price make a subscription EXIST and be PRICED —
@@ -903,27 +1042,98 @@ class AscClient:
 
     async def upload_subscription_review_screenshot(self, sub_id: str, file_path: str) -> str:
         """Upload the App Review screenshot (the app's premium/paywall page) for
-        one subscription. Idempotent: the relationship is to-ONE, so an existing
-        screenshot is kept — unless its asset processing FAILED (e.g. under
-        Apple's 640x920 minimum), in which case it is deleted and re-uploaded, or
-        the subscription would sit MISSING_METADATA forever with a dead asset."""
+        one subscription, and return only once Apple has processed it to COMPLETE.
+
+        A subscription counts its review screenshot ONLY at assetDeliveryState
+        COMPLETE — not while the asset merely exists. Apple processes uploads
+        asynchronously (AWAITING_UPLOAD -> UPLOAD_COMPLETE -> COMPLETE / FAILED),
+        so returning on mere existence (the old behaviour) let a 'successful'
+        deploy leave the screenshot stuck below COMPLETE while the subscription
+        stayed MISSING_METADATA — and the submit preflight then blamed the input,
+        which was correct all along. This is the root of that loop.
+
+        Idempotent and self-healing: a COMPLETE screenshot is kept as-is. Any
+        OTHER existing asset is from a prior run — it has already had time to
+        finish, so a non-COMPLETE one is stale (FAILED under 640x920, AWAITING_
+        UPLOAD from a deploy that died before commit, or wedged at UPLOAD_COMPLETE)
+        and is deleted and re-uploaded rather than polled forever. Deleting only
+        FAILED/AWAITING_UPLOAD would leave a wedged UPLOAD_COMPLETE trapping every
+        re-run. A freshly uploaded image that Apple then rejects raises, rather
+        than re-uploading the same bytes in a loop."""
         data = await self._get_optional(f"/v1/subscriptions/{sub_id}/appStoreReviewScreenshot")
         existing = (data or {}).get("data")
         if existing:
             state = (existing.get("attributes", {}).get("assetDeliveryState") or {}).get("state")
-            if state != "FAILED":
+            if state == "COMPLETE":
                 return existing["id"]
+            # Any prior-run asset that never reached COMPLETE is stale — start clean.
             await self._request(
                 "DELETE", f"/v1/subscriptionAppStoreReviewScreenshots/{existing['id']}")
-        return await self._upload_asset(
+        sid = await self._upload_asset(
             "subscriptionAppStoreReviewScreenshots", file_path,
             {"subscription": {"data": {"type": "subscriptions", "id": sub_id}}})
+        return await self._await_asset_complete(
+            "subscriptionAppStoreReviewScreenshots", sid, file_path)
+
+    async def _await_asset_complete(self, resource_type: str, asset_id: str,
+                                    file_path: str) -> str:
+        """Poll an uploaded asset until Apple finishes processing it. COMPLETE ->
+        return its id. FAILED -> raise: the image is rejected (e.g. under 640x920),
+        and re-uploading the same bytes would only fail again, so this is a halt
+        for a human, not a retry. Still processing past the bound -> RetriableError
+        so a resume / --wait picks it up once Apple is done."""
+        for _ in range(self._asset_ready_attempts):
+            data = await self._request("GET", f"/v1/{resource_type}/{asset_id}")
+            state = ((data.get("data", {}).get("attributes", {})
+                      .get("assetDeliveryState")) or {}).get("state")
+            if state == "COMPLETE":
+                return asset_id
+            if state == "FAILED":
+                raise AscApiError(422, f"Apple rejected review screenshot "
+                    f"{os.path.basename(file_path)} (assetDeliveryState FAILED) — it must be "
+                    f"a valid PNG/JPEG, min 640x920 px")
+            await self._sleep(self._asset_ready_interval)
+        raise RetriableError(f"review screenshot {os.path.basename(file_path)} still processing "
+            f"after {self._asset_ready_attempts * self._asset_ready_interval:.0f}s — re-run deploy")
 
     async def subscription_state(self, sub_id: str) -> str | None:
         """MISSING_METADATA / READY_TO_SUBMIT / ... — Apple's own submittability
         verdict for the subscription."""
         data = await self._request("GET", f"/v1/subscriptions/{sub_id}")
         return data.get("data", {}).get("attributes", {}).get("state")
+
+    async def subscription_metadata_gaps(self, sub_id: str) -> list[str]:
+        """The concrete pieces Apple is still missing for a MISSING_METADATA
+        subscription, read from its actual resources rather than guessed from a
+        canned string. Empty when everything required is present (Apple may still
+        be processing an uploaded asset for a few seconds)."""
+        gaps: list[str] = []
+        locs = (await self._get_optional(
+            f"/v1/subscriptions/{sub_id}/subscriptionLocalizations") or {}).get("data") or []
+        if not any((loc.get("attributes", {}).get("description") or "").strip() for loc in locs):
+            gaps.append("a localized description")
+        available = await self.subscription_available_territories(sub_id)
+        if not available:
+            gaps.append("territory availability")
+        priced = set(await self.subscription_prices(sub_id))
+        if not priced:
+            gaps.append("a price")
+        elif available - priced:
+            # The gap that used to reach the user only as Apple's wall-of-territory
+            # 409 at submit time: priced somewhere, but not everywhere it sells.
+            unpriced = sorted(available - priced)
+            gaps.append(f"a price in {len(unpriced)} of its {len(available)} available "
+                        f"territories (e.g. {', '.join(unpriced[:5])}) — re-run deploy to "
+                        f"equalize the base price into them")
+        shot = (await self._get_optional(
+            f"/v1/subscriptions/{sub_id}/appStoreReviewScreenshot") or {}).get("data")
+        state = ((shot or {}).get("attributes", {}).get("assetDeliveryState") or {}).get("state")
+        if not shot:
+            gaps.append("an App Review screenshot")
+        elif state != "COMPLETE":
+            gaps.append(f"an App Review screenshot Apple has finished processing "
+                        f"(its asset is {state or 'in an unknown state'}, not COMPLETE)")
+        return gaps
 
     # ---- app screenshots (reserve -> upload -> commit) --------------------
     # Apple's asset upload is a 3-step dance, verified live: reserve an appScreenshot
@@ -1064,6 +1274,23 @@ class AscClient:
             await self.attach_build(version_id, build_id)
         return build_id
 
+    async def ensure_build_encryption(self, build_id: str, uses_non_exempt: bool) -> bool:
+        """Declare the build's export compliance (usesNonExemptEncryption) when
+        Apple doesn't already have it. Without it — and without an
+        ITSAppUsesNonExemptEncryption key in the build's Info.plist — the review
+        submission 409s "You must provide a value for the attribute
+        'usesNonExemptEncryption'". Idempotent: Apple locks the value once
+        declared, so an existing (non-None) value is left untouched. Returns True
+        if this call set it."""
+        data = await self._request("GET", f"/v1/builds/{build_id}")
+        if data.get("data", {}).get("attributes", {}).get("usesNonExemptEncryption") is not None:
+            return False
+        await self._request("PATCH", f"/v1/builds/{build_id}", json={"data": {
+            "type": "builds", "id": build_id,
+            "attributes": {"usesNonExemptEncryption": uses_non_exempt},
+        }})
+        return True
+
     # ---- review submission (behind the manual gate) -----------------------
 
     # A submission in any of these states blocks creating another one for the
@@ -1072,12 +1299,64 @@ class AscClient:
         "READY_FOR_REVIEW", "WAITING_FOR_REVIEW", "IN_REVIEW", "UNRESOLVED_ISSUES",
     })
 
-    async def create_review_submission(self, app_id: str, platform: str, version_id: str) -> str:
-        """Find-or-create the open review submission, attach the version if it
-        isn't an item yet, and submit. Each step is skipped when already done,
-        so a run that died between steps (e.g. the item POST 409ing on an
-        unsubmittable version) resumes instead of colliding with its own
-        leftover draft."""
+    # A product version in one of these has NOT been submitted yet: Apple accepts it
+    # onto a review submission from PREPARE_FOR_SUBMISSION or DEVELOPER_REJECTED
+    # ("Only versions in 'Prepare for Submission' or 'Developer Rejected' state can
+    # be submitted" — its own words), and READY_FOR_REVIEW means it is already
+    # sitting on one, ours or a stray (see _release_items_held_elsewhere). The
+    # PRODUCT's own state is never the signal: a subscription stays MISSING_METADATA
+    # until its first version is submitted with an app version. subscriptionVersion,
+    # subscriptionGroupVersion and inAppPurchaseVersion share one state enum
+    # (verified in resources/openapi/latest.json), so one set covers all three.
+    PRODUCT_VERSION_SUBMITTABLE = frozenset({
+        "PREPARE_FOR_SUBMISSION", "DEVELOPER_REJECTED", "READY_FOR_REVIEW"})
+
+    async def _current_version(self, path: str) -> tuple[str, str] | None:
+        """(version id, state) for a product's current version, or None if it has
+        none. Prefers a version Apple would still accept onto a submission over
+        whatever the list happens to return first — list order is not documented."""
+        items, _ = await self._get_all_optional(path)
+        if not items:
+            return None
+        chosen = next((v for v in items
+                       if v.get("attributes", {}).get("state") in self.PRODUCT_VERSION_SUBMITTABLE),
+                      items[0])
+        return chosen["id"], chosen.get("attributes", {}).get("state")
+
+    async def subscription_current_version(self, sub_id: str) -> tuple[str, str] | None:
+        """The subscriptionVersion Apple submits WITH the app version — the
+        submittable unit; the subscription's own `state` is not."""
+        return await self._current_version(f"/v1/subscriptions/{sub_id}/versions")
+
+    async def in_app_purchase_current_version(self, iap_id: str) -> tuple[str, str] | None:
+        """The inAppPurchaseVersion Apple submits WITH the app version. Same rule as
+        a subscription: a first IAP cannot be reviewed on its own."""
+        return await self._current_version(f"/v2/inAppPurchases/{iap_id}/versions")
+
+    async def subscription_group_current_version(self, group_id: str) -> tuple[str, str] | None:
+        """(subscriptionGroupVersion id, state) for the group's current version, or
+        None if it has none. Apple treats the GROUP's first version as its own
+        review item: submitting a subscription without it is refused with
+        "SubscriptionVersion <id> must be submitted with its subscription group
+        version when the group has no approved version"."""
+        return await self._current_version(f"/v1/subscriptionGroups/{group_id}/versions")
+
+    # (relationship, resource-type) for each kind of item a submission can carry.
+    # The app version, plus the product versions Apple requires to be submitted
+    # WITH it — a first auto-renewable subscription (and a first IAP) cannot be
+    # submitted on its own; it rides the app version's review submission.
+    _ITEM_RELS = ("appStoreVersion", "subscriptionVersion", "inAppPurchaseVersion",
+                  "subscriptionGroupVersion")
+
+    async def create_review_submission(self, app_id: str, platform: str, version_id: str,
+                                       product_versions: "list[tuple[str, str, str]]" = ()) -> str:
+        """Find-or-create the open review submission, attach the app version AND
+        every product version (subscription / IAP) as its own item, then submit.
+        `product_versions` is (relationship, resource_type, version_id) tuples,
+        e.g. ("subscriptionVersion", "subscriptionVersions", "v123"). Each step is
+        skipped when already done, so a run that died between steps resumes instead
+        of colliding with its own leftover draft."""
+        wanted = [("appStoreVersion", "appStoreVersions", version_id), *product_versions]
         subs, _ = await self._get_all(f"/v1/apps/{app_id}/reviewSubmissions")
         open_sub = next((s for s in subs
                          if s.get("attributes", {}).get("platform") == platform
@@ -1086,43 +1365,55 @@ class AscClient:
         if open_sub:
             submission_id = open_sub["id"]
             state = open_sub["attributes"]["state"]
-            items = await self._request(
-                "GET", f"/v1/reviewSubmissions/{submission_id}/items",
-                params={"include": "appStoreVersion"})
-            attached = any(
-                ((it.get("relationships", {}).get("appStoreVersion") or {})
-                 .get("data") or {}).get("id") == version_id
-                for it in items.get("data", []))
+            # `include` is not optional here: without it Apple returns the items
+            # with NO relationships block at all (verified live), so every item read
+            # back as "attached to nothing", nothing was ever recognised as already
+            # added, and the retry POSTed a duplicate — 409 "appStoreVersion <id>
+            # was already added to this reviewSubmission", which is what turned one
+            # failed submit into a submission that could never be resumed.
+            items, _ = await self._get_all(
+                f"/v1/reviewSubmissions/{submission_id}/items",
+                params={"include": ",".join(self._ITEM_RELS), "limit": 200})
+            attached = {
+                (rel, ((it.get("relationships", {}).get(rel) or {}).get("data") or {}).get("id"))
+                for it in items
+                for rel in self._ITEM_RELS
+                if ((it.get("relationships", {}).get(rel) or {}).get("data") or {}).get("id")
+            }
         else:
             sub = await self._request("POST", "/v1/reviewSubmissions", json={"data": {
                 "type": "reviewSubmissions",
                 "attributes": {"platform": platform},
                 "relationships": {"app": {"data": {"type": "apps", "id": app_id}}},
             }})
-            submission_id, state, attached = sub["data"]["id"], "READY_FOR_REVIEW", False
+            submission_id, state, attached = sub["data"]["id"], "READY_FOR_REVIEW", set()
         if state != "READY_FOR_REVIEW":
-            # In flight (WAITING_FOR_REVIEW / IN_REVIEW / UNRESOLVED_ISSUES).
-            # Containing our version: already submitted, idempotent success.
-            # Otherwise Apple won't accept a second submission — say so instead
-            # of returning a submission this version is not part of.
-            if attached:
+            # In flight (WAITING_FOR_REVIEW / IN_REVIEW / UNRESOLVED_ISSUES) — items
+            # can no longer be added. Containing our version: already submitted,
+            # idempotent success. Otherwise Apple won't accept a second submission.
+            if ("appStoreVersion", version_id) in attached:
                 return submission_id
             raise AscApiError(409, (
                 f"review submission {submission_id} is {state} for {platform} and does "
                 f"not contain version {version_id}; Apple allows one submission at a "
                 f"time — wait for it to finish or cancel it in App Store Connect"))
-        if not attached:
+        missing = [(rel, rtype, rid) for (rel, rtype, rid) in wanted
+                   if (rel, rid) not in attached]
+        if missing:
+            await self._release_items_held_elsewhere(submission_id, subs, missing)
+        for rel, rtype, rid in missing:
             await self._request("POST", "/v1/reviewSubmissionItems", json={"data": {
                 "type": "reviewSubmissionItems",
                 "relationships": {
                     "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": submission_id}},
-                    "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}},
+                    rel: {"data": {"type": rtype, "id": rid}},
                 },
             }})
-            # Adding the item is asynchronous on Apple's side: the version settles
-            # into READY_FOR_REVIEW a beat later, and submitting before it does
-            # races into a 409. fastlane's submit_for_review waits out exactly this
-            # window (deliver/submit_for_review.rb) before submitting; mirror it.
+        if missing:
+            # Adding items is asynchronous on Apple's side: the version settles into
+            # READY_FOR_REVIEW a beat later, and submitting before it does races into
+            # a 409. fastlane's submit_for_review waits out exactly this window
+            # (deliver/submit_for_review.rb) before submitting; mirror it.
             await self._await_review_ready(version_id)
         # A reviewSubmission is a draft until this PATCH — without it the
         # version never reaches App Review and --wait polls forever.
@@ -1131,6 +1422,38 @@ class AscClient:
             "attributes": {"submitted": True},
         }})
         return submission_id
+
+    async def _release_items_held_elsewhere(self, keep_id: str, submissions: list,
+                                            wanted: list) -> None:
+        """Detach what we are about to submit from any OTHER open, never-submitted
+        review submission of this app.
+
+        Apple parks a resource that needs review in a submission of its own: adding
+        a subscriptionVersion to ours makes it create a platform-less draft holding
+        the subscription GROUP version. A resource sitting in one submission cannot
+        be added to another — "Subscription group version <id> cannot be submitted
+        for review in its current state. Only versions in 'Prepare for Submission'
+        or 'Developer Rejected' state can be submitted" — while Apple simultaneously
+        refuses the submit because the group version is not in ours. Removing the
+        stray item returns it to PREPARE_FOR_SUBMISSION, breaking that deadlock.
+
+        A submission Apple already has (submittedDate set) is never touched."""
+        targets = {(rel, rid) for rel, _rtype, rid in wanted}
+        for s in submissions:
+            attrs = s.get("attributes", {})
+            if (s["id"] == keep_id or attrs.get("submittedDate")
+                    or attrs.get("state") not in self.OPEN_SUBMISSION_STATES):
+                continue
+            items, _ = await self._get_all(
+                f"/v1/reviewSubmissions/{s['id']}/items",
+                params={"include": ",".join(self._ITEM_RELS), "limit": 200})
+            for it in items:
+                for rel in self._ITEM_RELS:
+                    rid = ((it.get("relationships", {}).get(rel) or {}).get("data") or {}).get("id")
+                    if rid and (rel, rid) in targets:
+                        log.warning("review submission %s is holding %s %s — releasing it so it "
+                                    "can be submitted with the app version", s["id"], rel, rid)
+                        await self._request("DELETE", f"/v1/reviewSubmissionItems/{it['id']}")
 
     # The state a version reaches once its review-submission item is accepted and
     # it is ready to be submitted — fastlane polls for exactly this.

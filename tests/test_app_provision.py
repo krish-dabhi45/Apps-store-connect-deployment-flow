@@ -4,13 +4,11 @@ find-or-create + read-back logic. No network, no live Apple ID."""
 
 import asyncio
 import json
-import sys
 import tempfile
 from pathlib import Path
 
 import httpx
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.app_provision import ensure_app
 from asc_pipeline.execution.auth.session import SessionAuth, SessionAuthUnavailable
@@ -266,14 +264,6 @@ def test_iris_error_surfaces_as_halt():
         assert False, "expected PipelineHalt"
     except PipelineHalt as e:
         assert e.stage == "provision"
-
-
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("PASS", fn.__name__)
-    print(f"\n{len(fns)} passed")
 
 
 async def _no_sleep(_seconds):

@@ -12,10 +12,8 @@ apps, which only works if the pipeline pushes exactly the file's bundle_id.
 
 import asyncio
 import json
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.jobs import JobStore
 from asc_pipeline.execution.plan import to_deploy_plan
@@ -97,11 +95,3 @@ def test_each_bundle_id_appears_in_exactly_one_example():
     assert all(i and i.strip() for i in ids), "an example has an empty bundle id"
     dupes = {i for i in ids if ids.count(i) > 1}
     assert not dupes, f"bundle ids reused across files: {sorted(dupes)}"
-
-
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("PASS", fn.__name__)
-    print(f"\n{len(fns)} passed")

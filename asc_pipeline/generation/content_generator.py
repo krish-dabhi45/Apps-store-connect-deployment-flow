@@ -1,11 +1,17 @@
-"""Agent-2: Content — generates the App Store listing BODY COPY, driven by a
-guardrail system prompt (generation/prompts.py) and enforced by a validator via
+"""Agent-1: Content — the whole App Store listing, in one JSON answer, driven by
+a guardrail system prompt (generation/prompts.py) and enforced by a validator via
 the shared repair loop (generation/agent_loop.py).
 
-It does NOT write name, subtitle or keywords: those three ranked fields come
-from Agent-1 (generation/trending_keywords.py), which researches them against
-live App Store search. Agent-2 owns description, promotionalText, whatsNew,
-reviewNotes and ageRating, and nothing else.
+It writes every listing field: the three Apple ranks (name, subtitle, keywords)
+and the body copy (description, promotionalText, whatsNew, reviewNotes,
+ageRating). It runs on the NVIDIA model, like every other agent here — one
+provider, one model, no web search.
+
+The ranked fields carry deterministic hygiene the model is never asked to do:
+keyword de-duplication against the name and subtitle, the 100-byte fit, and a
+rejection of a NAME that is a keyword list rather than a phrase. Each is
+mechanically decidable, and a repair round costs a full regeneration of the
+description along with everything else.
 """
 
 from __future__ import annotations
@@ -263,16 +269,19 @@ def _validate_content(data, concept: dict | None = None) -> tuple[dict, Findings
                                              data.get("subtitle", ""))
         data["keywords"] = fit_keywords_to_byte_limit(kept, limits.KEYWORDS_MAX_BYTES)
         dropped = [t for t in normalized.split(",") if t and t not in kept.split(",")]
-    # Apple treats keyword lists in metadata as a violation (App Review 2.3.7),
-    # and a reader skims a phrase. One separator is normal ASO copy ("Screen
-    # Light, SOS & Strobe"); two with no connecting word is a CSV.
-    for _field in ("name", "subtitle"):
-        if isinstance(data.get(_field), str) and _reads_as_a_list(data[_field]):
-            findings.append(semantic.Finding(
-                f"content.{_field}", "keyword_list",
-                f"{data[_field]!r} is a list of keywords, not a phrase — Apple rejects "
-                f"keyword lists in metadata (App Review 2.3.7). Write it as readable "
-                f"English, e.g. 'Run Tracker: GPS Pace' rather than 'Run, GPS, Pace'"))
+    # The NAME only. Apple treats a keyword list in the app name as metadata
+    # stuffing (App Review 2.3.7), and it spends the heaviest ranking field on
+    # something no one reads — the live answer was "Run Tracker, GPS, Pace".
+    #
+    # The SUBTITLE is deliberately exempt: "Record, transcribe, export" and
+    # "Scan, Sign, Send" are ordinary, effective subtitles, and rejecting them
+    # sends the model back for a field that was already right.
+    if isinstance(data.get("name"), str) and _reads_as_a_list(data["name"]):
+        findings.append(semantic.Finding(
+            "content.name", "keyword_list",
+            f"{data['name']!r} is a list of keywords, not a name — Apple rejects "
+            f"keyword lists in metadata (App Review 2.3.7). Write it as readable "
+            f"English, e.g. 'Run Tracker: GPS Pace' rather than 'Run, GPS, Pace'"))
     for key, max_chars in _CONTENT_LIMITS.items():
         if isinstance(data.get(key), str):
             eff_max = max_chars - block_reserve if key == "description" else max_chars

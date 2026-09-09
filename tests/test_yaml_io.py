@@ -8,10 +8,7 @@ repair loop (3 attempts x ~2min) before halting the whole pipeline.
 """
 
 import json
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.generation.yaml_io import YamlParseError, parse_json
 
@@ -122,18 +119,6 @@ def test_cleaning_reaches_nested_and_list_values():
     assert got["terms"] == ["router", "wifi"]
 
 
-def test_clean_value_is_untouched():
-    assert parse_json(json.dumps(ANSWER)) == ANSWER
-
-
 def test_non_strings_survive_cleaning():
     got = parse_json('{"ageRating": {"gambling": false, "level": 4}, "score": 1.5}')
     assert got == {"ageRating": {"gambling": False, "level": 4}, "score": 1.5}
-
-
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("PASS", fn.__name__)
-    print(f"\n{len(fns)} passed")

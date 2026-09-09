@@ -178,7 +178,8 @@
 
 <details id="sec-privacy"><summary>Privacy Declarations</summary><div class="grid">
   <label class="radio wide"><input type="checkbox" data-field="privacy.collects_data"> This app collects user data beyond the advertising SDK</label>
-  <div class="wide" data-field="privacy.collected"><div class="list-head">Collected data <button type="button" class="add" data-list="collected">+ Add Data Type</button></div><div id="list-collected" class="rows"></div><span class="field-msg"></span></div>
+  <div class="wide" data-field="privacy.collected"><div class="list-head">Collected data <small>(free text — the model maps it to Apple's taxonomy)</small> <button type="button" class="add" data-list="collected">+ Add Data Type</button></div><div id="list-collected" class="rows"></div><span class="field-msg"></span></div>
+  <div class="wide" data-field="privacy.data_types"><div class="list-head">Exact privacy declarations <small>(Apple's exact data-type &amp; purpose names — pushed verbatim, overrides the mapped rows above)</small> <button type="button" class="add" data-list="dtypes">+ Add Exact Type</button></div><div id="list-dtypes" class="rows"></div><span class="field-msg"></span></div>
 </div></details>
 
 <details id="sec-review"><summary>Review Information</summary><div class="grid">
@@ -198,8 +199,8 @@
     <option>MANUAL</option><option>AFTER_APPROVAL</option><option>SCHEDULED</option>
   </select><span class="field-msg"></span></label>
   <label id="sched-date" class="hidden">Scheduled Release Date<input data-field="release.scheduled_release_date" data-re="^(\d{4}-\d{2}-\d{2})?$" placeholder="YYYY-MM-DD"><span class="field-msg"></span></label>
-  <label class="radio"><input type="checkbox" data-field="availability.all_territories" id="all-terr"> Available in all territories</label>
-  <label>Specific Territories <small>(ISO alpha-3 codes, comma-separated)</small><input id="territories" data-field="availability.territories" data-re="^([A-Z]{3}(\s*,\s*[A-Z]{3})*)?$" placeholder="USA, GBR, IND"><span class="field-msg"></span></label>
+  <label class="radio"><input type="checkbox" data-field="availability.all_territories" id="all-terr" checked disabled> Available in all territories <small>(the default — clear it by listing territories below)</small></label>
+  <label>Specific Territories <small>(alpha-3 codes, comma-separated; empty = all territories)</small><input id="territories" data-field="availability.territories" data-re="^([A-Z]{3}(\s*,\s*[A-Z]{3})*)?$" placeholder="USA, GBR, IND"><span class="field-msg"></span></label>
   <label class="radio"><input type="checkbox" id="price-on"> Configure pricing</label>
   <div id="price-fields" class="grid wide hidden" data-field="price">
     <label>Base Territory<input data-field="price.base_territory" data-re="^[A-Z]{3}$" value="USA"><span class="field-msg"></span></label>

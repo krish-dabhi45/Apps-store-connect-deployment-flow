@@ -8,18 +8,17 @@ not offer them at all.
   - the input gate rejects a screenshot path that does not exist
   - push_api pushes group localization + localization + review screenshot
   - the review screenshot is idempotent, and a FAILED asset is re-uploaded
-  - the submit preflight halts on a MISSING_METADATA subscription, by product id
+  - the submit preflight blocks only on a REAL metadata gap (not on the
+    MISSING_METADATA state a first sub holds until it is submitted with a version)
 """
 
 import asyncio
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.execution.jobs import Job, Phase, Status
 from asc_pipeline.execution.push_api import push_api_handler
-from asc_pipeline.halt import InputBlocked, PipelineHalt
+from asc_pipeline.halt import InputBlocked
 from asc_pipeline.input_validator import validate_input
 from asc_pipeline.orchestrator import _subscription_blockers
 
@@ -102,7 +101,9 @@ class _FakeClient:
     async def find_subscription(self, group_id, pid): return f"sub-{pid}"
     async def find_subscription_in_app(self, app_id, pid): return f"sub-{pid}"
     async def subscription_has_availability(self, sub_id): return True
-    async def subscription_has_price(self, sub_id): return True
+    async def sync_subscription_prices(self, sub_id, base, price, plan="UPFRONT"):
+        self.calls.append(("prices", sub_id, base, price, plan))
+        return 0, 1                       # already priced everywhere it sells
 
     async def upsert_subscription_group_localization(self, group_id, locale, name):
         self.calls.append(("group_loc", group_id, locale, name))
@@ -153,27 +154,28 @@ def test_missing_screenshot_warns_but_does_not_fail_the_deploy():
 
 # ---- submit preflight -----------------------------------------------------
 
-class _StateClient(_FakeClient):
-    def __init__(self, state):
+class _GapClient(_FakeClient):
+    """A subscription with a configurable set of pieces Apple is genuinely still
+    missing. The preflight no longer gates on the subscription's own MISSING_METADATA
+    state (which stays set until a first sub is submitted WITH a version); it blocks
+    only on a real metadata gap."""
+
+    def __init__(self, gaps):
         super().__init__()
-        self.state = state
+        self.gaps = list(gaps)
 
-    async def subscription_state(self, sub_id): return self.state
+    async def subscription_metadata_gaps(self, sub_id): return list(self.gaps)
 
 
-def test_preflight_blocks_a_missing_metadata_subscription_by_product_id():
+def test_preflight_blocks_a_subscription_with_a_real_metadata_gap():
     reasons = asyncio.run(_subscription_blockers(
-        _StateClient("MISSING_METADATA"), "app-1", _plan(_sub())))
+        _GapClient(["an App Review screenshot"]), "app-1", _plan(_sub())))
     assert len(reasons) == 1 and "com.acme.pro.weekly" in reasons[0]
+    assert "App Review screenshot" in reasons[0]
 
 
-def test_preflight_passes_a_ready_to_submit_subscription():
+def test_preflight_passes_a_complete_subscription():
+    # No real gap: a complete first sub sits at MISSING_METADATA until submitted
+    # WITH the version — it must NOT block (that was the deadlock).
     assert asyncio.run(_subscription_blockers(
-        _StateClient("READY_TO_SUBMIT"), "app-1", _plan(_sub()))) == []
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("ok", name)
+        _GapClient([]), "app-1", _plan(_sub()))) == []

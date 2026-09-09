@@ -3,10 +3,7 @@
 import asyncio
 import datetime as _dt
 import json
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from asc_pipeline.generation.graph import run_manufacture
 from asc_pipeline.generation.prompts import AGENT2_CONTENT, AGENT3_PRIVACY
@@ -166,8 +163,9 @@ def test_happy_path_builds_submission():
     assert s["releaseType"] == "MANUAL"
     assert s["ageRating"]["violenceRealistic"] == "NONE"
     assert s["ageRating"]["gambling"] is False
-    # No availability/price stated -> leave Apple's current setting alone.
-    assert s["territories"] is None and s["pricePoint"] is None
+    # No availability stated -> every storefront. No price stated here -> None,
+    # since this concept dict bypasses the input layer's free-tier default.
+    assert s["territories"] == "ALL" and s["pricePoint"] is None
 
 
 def test_normalizer_never_calls_the_llm():
@@ -278,7 +276,6 @@ def test_repair_exhaustion_halts():
     assert any(f.code == "repair_exhausted" for f in out["findings"])
 
 
-
 def test_agent1_bad_age_rating_enum_is_rejected():
     class BadAge(GoodClient):
         async def generate(self, system_prompt, user_prompt, repair_feedback=None, temperature=None):
@@ -334,11 +331,3 @@ def test_a_keyword_repeating_the_name_is_dropped_not_sent_back_for_a_retry():
     kw = out["submission"]["listings"][0]["keywords"].split(",")
     assert not ({"photo", "editor", "crop"} & set(kw))     # already in name/subtitle
     assert {"filter", "retouch", "collage"} <= set(kw)     # the rest untouched
-
-
-if __name__ == "__main__":
-    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-    for fn in fns:
-        fn()
-        print("PASS", fn.__name__)
-    print(f"\n{len(fns)} passed")
